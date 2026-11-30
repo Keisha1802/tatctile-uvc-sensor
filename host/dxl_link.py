@@ -185,7 +185,7 @@ class DxlLink:
         self.zero = {f: self.flex[f][0] for f in FLEX}
         self.zero.update({r: rot_home[r] for r in ROT})
         self.t_temp = {}
-        self.reboot_t, self.last = {}, {}
+        self.reboot_t, self.last, self.t_errnote = {}, {}, {}
         self.turn = {}                                   # encoder frame: whole turns found at the first read
         self.lock = threading.Lock()
         self.dead_until = 0.0
@@ -348,6 +348,17 @@ class DxlLink:
                     why = ", ".join(n for b, n in ((0, "voltage"), (2, "overheat"), (3, "encoder"), (4, "shock"),
                                                    (5, "OVERLOAD")) if err >> b & 1) or str(err)
                     if i in self.reboot_t:
+                        continue
+                    tq, r_, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_TORQUE)
+                    if r_ == COMM_SUCCESS and tq == 1:
+                        # the error flag is set but the torque is still ON (overload is no longer a shutdown
+                        # reason on the fingers): NEVER reboot then - the reboot itself dropped the finger and
+                        # the bus (30 Nov 14:41). Report it once in a while only.
+                        if time.monotonic() - self.t_errnote.get(i, 0.0) > 10:
+                            self.t_errnote[i] = time.monotonic()
+                            tc, _, _ = self.pk.read1ByteTxRx(self.port, i, PROTO.ADDR_PRESENT_TEMPERATURE)
+                            print(f"[DXL] ID {i}: error flag {err} ({why}, {tc} deg C) but torque still on -> "
+                                  f"kept holding (no reboot)", flush=True)
                         continue
                     tc, _, _ = self.pk.read1ByteTxRx(self.port, i, PROTO.ADDR_PRESENT_TEMPERATURE)
                     print(f"[DXL] !! ID {i}: hardware error {err} ({why}, {tc} deg C) -> torque was off; rebooting it",
