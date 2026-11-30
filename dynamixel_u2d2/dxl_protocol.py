@@ -40,4 +40,5 @@ GOAL_CURRENT_ROT = 600
 GOAL_PWM_ROT = 600                # ~68 % of full PWM for the rotation servos
 PROFILE_VELOCITY = 120            # velocity-based profile: 0.229 rpm units (~165 deg/s top speed; the tactile
                                   # controller closes at 150 deg/s, the servo must not be the slower one)
-PROFILE_ACCELERATION = 30         # 214.6 rev/min^2 units (~640 deg/s^2)
+PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2). Keep 10: the servo's own soft ramp is
+                                  # what makes the motion smooth (30 was jerky, 30 Nov)

@@ -869,7 +869,7 @@ def main():
         print("[DXL] U2D2 found and no ESP32 -> Dynamixel gripper (--dxl)")
     args = [a for a in args if a != "--dxl"]
     if use_dxl:                                          # Dynamixel gripper defaults (30 Nov): fast closing
-        for k_, v_ in (("speed", "150"), ("fast", "100"), ("accel", "600")):
+        for k_, v_ in (("speed", "150"), ("fast", "100"), ("accel", "200")):   # accel = the servo profile's ramp
             if not any(a.startswith(f"--{k_}=") for a in args):
                 args.insert(args.index("--") if "--" in args else len(args), f"--{k_}={v_}")   # before the sensor args
         print("[DXL] speed " + opt(args, "speed", 0, str) + " deg/s until touch, fast " + opt(args, "fast", 0, str)
