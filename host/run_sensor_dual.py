@@ -617,6 +617,7 @@ def _cam_proc(spec, cmd_q, out_q):
             else:
                 print(f"[CAL] {nm}: no {f} -> built-in SYNTHETIC calibration (approximate)")
                 dcal.load_default()
+            dcal.mm_gain = float(getattr(cfg, "depth_mm_gain", 1.0))
         topt, aopt = spec["topt"], spec["aopt"]
         ros = (tactile_ros.TactileROS([nm], topt["ns"], topt["img_hz"], node_name=f"tactile_sensor_{nm}",
                                       udp=topt["udp"], ros=topt["ros"], udp_grid=topt.get("udp_grid", 24)) if topt["on"] else None)
@@ -1295,6 +1296,7 @@ def main():
     ros = (tactile_ros.TactileROS([cm[0] for cm in cams], topt["ns"], topt["img_hz"],
                                   udp=topt["udp"], ros=topt["ros"], udp_grid=topt.get("udp_grid", 24)) if topt["on"] else None)
 
+    rsf.apply_depth_overrides(base, sys.argv[1:])
     aopt = adaptive_ref.parse_args(sys.argv[1:])
     print(f"[AREF] adaptive referencing {'ON' if aopt['enabled'] else 'OFF'} ('w' = toggle): "
           f"re-baseline after release / residual flow / brightness change, never during contact")
@@ -1309,6 +1311,7 @@ def main():
         else:
             print(f"[CAL] {nm}: no {f} -> built-in SYNTHETIC calibration (approximate)")
             dc.load_default()
+        dc.mm_gain = float(getattr(base, "depth_mm_gain", 1.0))
         return dc
 
     pipes = [CamPipe(nm, rd, c, prof["cw"], prof["ch"], win, slog, slog_lock, slip_rows, slip_cols,

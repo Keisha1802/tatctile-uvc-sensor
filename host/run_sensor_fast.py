@@ -717,7 +717,7 @@ class DepthCalib:
     def to_mm(self, depth, depth_min):
         if depth is None or self.gain is None:
             return depth
-        out = self.gain * depth.astype(np.float32) + self.offset
+        out = (self.gain * depth.astype(np.float32) + self.offset) * float(getattr(self, "mm_gain", 1.0))
         out[depth <= depth_min] = 0.0               # outside contact: 0 mm
         return np.clip(out, 0.0, None)
 
@@ -2036,6 +2036,27 @@ CLEAN_CONFIG = dict(flow_deadzone=0.0, flow_ema=0.0, flow_ema_release=0.0, tempo
                     valid_margin=15, depth_min=0.05, depth_open=0)
 
 
+def apply_depth_overrides(cfg, argv):
+    """--depth-min=X (contact threshold of the depth map; lower = shallow touches are kept), --depth-open=N
+    (morphological opening that removes small blobs; 0 = off) and --depth-gain=K (x the mm output) for this
+    run only - the saved sensor_config.json is not changed (30 Nov: the flow clearly showed the touch but the
+    depth stayed ~0.09 mm)."""
+    for a in argv:
+        al = a.lower()
+        try:
+            if al.startswith("--depth-min="):
+                cfg.depth_min = float(al.split("=", 1)[1])
+            elif al.startswith("--depth-open="):
+                cfg.depth_open = int(float(al.split("=", 1)[1]))
+            elif al.startswith("--depth-gain="):
+                cfg.depth_mm_gain = float(al.split("=", 1)[1])
+        except ValueError:
+            print(f"[WARN] bad value: {a}")
+    if any(a.lower().startswith(("--depth-min=", "--depth-open=", "--depth-gain=")) for a in argv):
+        print(f"[DEPTH] filter for this run: depth_min {cfg.depth_min:.3f}, depth_open {cfg.depth_open}, "
+              f"mm gain x{getattr(cfg, 'depth_mm_gain', 1.0):.2f}")
+
+
 def set_tracking(cfg, mode):
     """'single' = one reference frame. 'adaptive' = DelTact paper Sec. IV-B.1: when the
     photometric error vs the current reference gets too large, the current frame becomes a
@@ -2201,6 +2222,7 @@ def main():
         apply_clean_config(cfg)
         print(f"[INFO] CLEAN settings for this run; saved {os.path.basename(CONFIG_FILE)} "
               f"is NOT changed (press c to save). Next time start WITHOUT 'clean' to load it.")
+    apply_depth_overrides(cfg, sys.argv[1:])
     gui = {} if clean_cfg else load_gui(CONFIG_FILE)
     # depth runs in a separate process BY DEFAULT (big FPS gain); 'nopardepth' = old inline mode
     par_depth = ("nopardepth" not in args) and ("nodepth" not in args)
@@ -2368,6 +2390,7 @@ def main():
     else:
         dcal.load_default()
         print(f"[CAL] no {calib_file} yet -> built-in synthetic values")
+    dcal.mm_gain = float(getattr(cfg, "depth_mm_gain", 1.0))
     print(f"[INFO] depth calibration: 'p' = record point (step {calib_step} mm), 'z' = delete, "
           f"'o' = fit & save {calib_file}")
     dworker = None

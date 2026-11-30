@@ -939,6 +939,12 @@ def main():
         i = args.index("--")
         args, sensor_args = args[:i], args[i + 1:]
     sensor_mode = opt(args, "sensor", None, str)       # triple | dual | usb | none
+    if use_dxl:                                          # Dynamixel gripper: lower depth filter (30 Nov: the flow showed
+        for k_, v_ in (("depth-min", "0.02"), ("depth-open", "0")):   # the touch, the depth stayed ~0.09 mm)
+            if not any(a.lower().startswith(f"--{k_}=") for a in sensor_args):
+                sensor_args.append(f"--{k_}={v_}")
+        print("[DXL] sensor depth filter: " + " ".join(a for a in sensor_args if a.startswith("--depth-"))
+              + "  (change after '--', e.g. -- --depth-min=0.03 --depth-gain=1.5)")
     notes = []
 
     t_prog = time.monotonic()
