@@ -38,5 +38,6 @@ OP_MODE_CURRENT_POSITION = 5
 GOAL_CURRENT_FLEX = 350           # finger grip strength (GUI slider "Grip current", kept in calib.json)
 GOAL_CURRENT_ROT = 600
 GOAL_PWM_ROT = 600                # ~68 % of full PWM for the rotation servos
-PROFILE_VELOCITY = 50             # velocity-based profile: 0.229 rpm units (~69 deg/s top speed)
-PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units
+PROFILE_VELOCITY = 120            # velocity-based profile: 0.229 rpm units (~165 deg/s top speed; the tactile
+                                  # controller closes at 150 deg/s, the servo must not be the slower one)
+PROFILE_ACCELERATION = 30         # 214.6 rev/min^2 units (~640 deg/s^2)
