@@ -110,10 +110,13 @@ BUILTIN = {
     "HOME OPEN": ({1: 2048, 2: 2048, 3: 2048}, "ooo"), "HOME CLOSE": ({1: 2048, 2: 2048, 3: 2048}, "ccc"),
     "3F PARALLEL OPEN": ({1: 2754, 2: 1400, 3: 2048}, "ooo"), "3F PARALLEL CLOSE": ({1: 2754, 2: 1400, 3: 2048}, "ccc"),
     "2F PARALLEL OPEN": ({1: 1700, 2: 2400, 3: 2048}, "ooo"), "2F PARALLEL CLOSE": ({1: 1700, 2: 2400, 3: 2048}, "cco"),
+    "PUSH": ({1: 2754, 2: 1400, 3: 2048}, "ooc"),
 }
-# grip types of the controller. 2F PARALLEL is not one: the controller closes the SAME three fingers in every
-# grip type (finger 3 stays open in 2F) - use it from the gripper GUI.
-SETS = {"normal": ("HOME OPEN", "HOME CLOSE"), "parallel": ("3F PARALLEL OPEN", "3F PARALLEL CLOSE")}
+# grip types of the controller = EVERY grip of the gripper GUI (30 Nov). The controller closes the same three fingers
+# in every grip type (ID1-3 open / closed of the circular grip); a grip type only sets the ROTATIONS (the pads):
+#   normal = HOME (circular), parallel = 3F PARALLEL, 2f_parallel = 2F PARALLEL, push = PUSH
+SETS = {"normal": ("HOME OPEN", "HOME CLOSE"), "parallel": ("3F PARALLEL OPEN", "3F PARALLEL CLOSE"),
+        "2f_parallel": ("2F PARALLEL OPEN", "2F PARALLEL CLOSE"), "push": ("PUSH", "PUSH")}
 
 
 def grip_rel(name, flex, saved):
@@ -132,7 +135,7 @@ def grip_rel(name, flex, saved):
 
 def sync_poses():
     """dynamixel_u2d2 calib.json + poses.json -> host/dxl/servo_grasp.json (circular = HOME OPEN / CLOSE),
-    servo_grasp_parallel.json (3F), servo_grasp_parallel2.json (2F). Only open / closed / limit /
+    servo_grasp_parallel.json (3F), servo_grasp_2f_parallel.json (2F), servo_grasp_push.json (PUSH). Only open / closed / limit /
     limit_open are written; everything the controller learned in these files (align ...) is kept."""
     flex, rot, _ = load_calib()
     try:
@@ -143,8 +146,12 @@ def sync_poses():
     deg = lambda i, t: round(math.degrees(tick_to_ctrl(i, t, flex)), 2)
     lim_c = [deg(f, flex[f][1] - flex[f][0]) for f in FLEX]
     out = {}
+    home_o, home_c = grip_rel("HOME OPEN", flex, saved), grip_rel("HOME CLOSE", flex, saved)
     for nm, (a, b) in SETS.items():
         o, c = grip_rel(a, flex, saved), grip_rel(b, flex, saved)
+        if nm != "normal":                              # fingers: the circular grip's; pads: this grip's rotation
+            o = {**{f: home_o[f] for f in FLEX}, **{r: o[r] for r in ROT}}
+            c = {**{f: home_c[f] for f in FLEX}, **{r: o[r] for r in ROT}}
         path = os.path.join(OUT_DIR, "servo_grasp.json" if nm == "normal" else f"servo_grasp_{nm}.json")
         try:
             p = json.load(open(path))
