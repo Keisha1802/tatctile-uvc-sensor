@@ -55,3 +55,17 @@ DXL_PORT=/dev/ttyUSB1 ./run_gripper.sh     # another port
 - **No U2D2 plugged in**: `chromasense_gui.py` starts in simulation mode.
 
 Only one program can use the U2D2 port at a time.
+
+## Tactile grasp (PID, slip, tilt) on this gripper
+
+The tactile controller `host/servo_grasp.py` runs on the Dynamixel gripper (close the gripper GUI first, one program per port):
+
+    cd ~/tatctile-uvc-sensor && ./run.sh --script=servo_grasp.py --dxl --sensor=triple
+
+* joints: controller finger ID1/ID2/ID3 = flex 4/5/6, base ID4/ID5/ID6 = rotation 1/2/3 (camera1 = finger A, ...)
+* settings: read from `calib.json` (open / close limits, rotation straight, grip current) and `poses.json`
+  (saved grips: HOME OPEN / CLOSE = circular grip, 3F PARALLEL OPEN / CLOSE = parallel grip) at every start ->
+  `host/dxl/servo_grasp*.json`. Change a grip with its **save** button in the gripper GUI, then restart.
+* 2F PARALLEL is GUI-only (the controller closes the same three fingers in every grip type).
+* learned values + CSV logs: `host/dxl/grasp_logs` (kept apart from the other hand).
+* quick check without the controller: `dynamixel_u2d2/dxl-env/bin/python host/dxl_link.py` (live angles / loads).

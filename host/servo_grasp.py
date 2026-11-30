@@ -298,6 +298,11 @@ Options:
                      predicted values with ~. --no-predict = use the last frame as is
 Keys for datasets:  1 = success, 0 = fail, 2 = slip/drop  (labels the current episode = last g / a)
   --port=/dev/ttyUSB0 --baud=460800
+  --dxl              DYNAMIXEL GRIPPER on the U2D2 (automatic when /dev/u2d2 is there and no ESP32 is): host/dxl_link.py
+                     gives the same 6-joint link (controller ID1-3 = flex 4-6, ID4-6 = rotation 1-3). Grips + limits
+                     come from the gripper GUI's dynamixel_u2d2/calib.json + poses.json (HOME = circular grip
+                     'normal', 3F PARALLEL = 'parallel') -> host/dxl/servo_grasp*.json at every start; learned
+                     values + logs in host/dxl/grasp_logs. --dxl-baud=57600 --dxl-current=(GUI grip current)
 
 Safety (same as servo_gui.py): stops sending on ERR / lost feedback (0.5 s), sustained load
 above --load-stop, a joint lagging its command by > 25 deg. A finger whose sensor stops
@@ -327,6 +332,8 @@ N = fw.N
 LIM = np.array([l - 2 for l in fw.LIMIT_DEG], float)
 TICK = 0.05
 POSES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "servo_grasp.json")
+# logs + everything learned per object (contact angles, optimal grip, tilt map ...): one folder PER HAND
+LOGDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs")
 WIN = "Grasp (g grasp, a active, o open, h hold, t tare, q quit)"
 
 
@@ -624,7 +631,7 @@ class GraspLog:
         import csv
         from tactile_ros import LABELS
         self.labels, self.obj = LABELS, obj
-        self.dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs")
+        self.dir = LOGDIR
         os.makedirs(self.dir, exist_ok=True)
         self.path = os.path.join(self.dir, time.strftime("grasp_%Y%m%d_%H%M%S.csv"))
         self.fh = open(self.path, "w", newline="")
@@ -851,8 +858,25 @@ class SensorProc:
 
 
 def main():
-    global POSES
+    global POSES, LOGDIR
     args = sys.argv[1:]
+    # DYNAMIXEL GRIPPER (U2D2): --dxl, or automatic when the U2D2 is plugged in and no ESP32 is. Its settings
+    # come from the gripper GUI's JSON (dynamixel_u2d2/calib.json + poses.json) -> host/dxl/servo_grasp*.json
+    use_dxl = "--dxl" in args
+    if not use_dxl and opt(args, "port", None, str) is None and os.path.exists("/dev/u2d2") \
+            and not glob.glob("/dev/serial/by-id/*CP210*") and not glob.glob("/dev/serial/by-id/*CH34*"):
+        use_dxl = True
+        print("[DXL] U2D2 found and no ESP32 -> Dynamixel gripper (--dxl)")
+    args = [a for a in args if a != "--dxl"]
+    if use_dxl:
+        import dxl_link
+        POSES = dxl_link.sync_poses()
+        LOGDIR = os.path.join(dxl_link.OUT_DIR, "grasp_logs")      # learned values of the OTHER hand do not apply
+        os.makedirs(LOGDIR, exist_ok=True)
+        print(f"[DXL] logs + learned grips: {os.path.relpath(LOGDIR, os.path.dirname(os.path.abspath(__file__)))}")
+        if args and args[0] == "teach":
+            print("[DXL] note: the grips are re-read from the gripper GUI's poses.json at every start - "
+                  "set them there (save next to the grip)")
     BASE_POSES = POSES                                   # the normal pose set (grip type 'normal')
     pset = opt([a for a in args if a != "--"], "poses", "", str)
     if pset:                                             # a second pose set, e.g. PARALLEL gripping:
@@ -906,12 +930,21 @@ def main():
         """print (with the time since start) + keep for the 'events' column of the log."""
         print(f"[{time.monotonic() - t_prog:7.2f}s] {msg}")
         notes.append(msg)
-    port = opt(args, "port", None, str) or fw.find_port()
-    baud = opt(args, "baud", 460800, int)
-    link = fw.Link(port, baud)
-    note(f"[INFO] {port} @ {baud}")
+    if use_dxl:
+        import dxl_link
+        try:
+            link = dxl_link.DxlLink(opt(args, "port", None, str), opt(args, "dxl-baud", 57600, int), args)
+        except OSError as e:
+            sys.exit(f"[ERROR] {e}")
+        note(f"[INFO] Dynamixel gripper on {link.port_name} @ {link.baud} (controller ID1-3 = flex 4-6, "
+             f"ID4-6 = rotation 1-3)")
+    else:
+        port = opt(args, "port", None, str) or fw.find_port()
+        baud = opt(args, "baud", 460800, int)
+        link = fw.Link(port, baud)
+        note(f"[INFO] {port} @ {baud}")
     if not fw.wait_ready(link):
-        sys.exit("[ERROR] no feedback within 6 s (DC power on? sketch at 460800?)")
+        sys.exit("[ERROR] no feedback within 6 s (DC power on? sketch at 460800? Dynamixel: servo power, IDs 1-6?)")
     rd = Reader(link); rd.start()
     time.sleep(0.3)
 
@@ -1161,7 +1194,7 @@ def main():
         use_tg = use_lg = False
     lg_release = opt(args, "lg-release", 0.5)
     weigh_g = opt(args, "weigh", 0.0)
-    WCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "weight_cal.json")
+    WCAL = os.path.join(LOGDIR, "weight_cal.json")
     try:
         with open(WCAL) as f_:
             wcal = json.load(f_)
@@ -1176,7 +1209,7 @@ def main():
     lg_rho0 = opt(args, "lg-rho", 0.15)                  # prior grip fraction per px of load
     lg_anti = "--no-lg-anticipate" not in args           # an object that was heavy last time: its grip is
                                                          # raised from the first HOLD on (before the lift)
-    LGP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "load_grip.json")
+    LGP = os.path.join(LOGDIR, "load_grip.json")
     if wcal.get("points") and wcal.get("signal") != "step":
         note("[LOAD] the saved weight calibration was made with the old load signal -> calibrate again (key m); "
              "the old points are kept as points_old")
@@ -1232,7 +1265,7 @@ def main():
         return "--rel-spread" in args or name != "normal" or float(np.ptp(P_o[N // 2:])) > 10.0
     REL[0] = rel_for(PSET[0], P_open)
     stop_spread_rot = opt(args, "stop-spread-rot", 6.0)  # deg: ... and ID4-6 this close -> STOP (HOLD)                      # keep adapting after the optimum (default: HOLD there)
-    opt_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "optimal_grip.json")
+    opt_file = os.path.join(LOGDIR, "optimal_grip.json")
     st = dict(slip_since={}, c_i=0.0, c_d=0.0, c_prev=None, c_t=None, c_v=0.0, c_e=0.0, mode="IDLE", msg="g = grasp", load=0.0, depth_ref=opt(args, "depth-ref", 0.30),
               depth_max=opt(args, "depth-max", 0.80), load_stop=opt(args, "load-stop", 1.2), t_slip=0.0,
               min_fps=opt(args, "min-fps", 10.0), servo=[(None, 0.0)] * N)
@@ -2678,7 +2711,7 @@ def main():
                  + " ".join(f"ID{i + 1} {a:+.1f}" for i, a in enumerate(ang))
                  + "  (depth " + " ".join(f"{g['d_hat']:.2f}" for g in fingers) + " mm)")
 
-    ca_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "contact_angles.json")
+    ca_file = os.path.join(LOGDIR, "contact_angles.json")
 
     def smooth_v(fg, v_want, now, key="vd"):
         """Finger velocity (deg/s) with limited acceleration: no jumps between fast / slow / stop.
@@ -2721,7 +2754,7 @@ def main():
         except OSError:
             pass
 
-    rgu_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "regrasp_unsafe.json")
+    rgu_file = os.path.join(LOGDIR, "regrasp_unsafe.json")
 
     def rg_unsafe(fid=None):
         """Fingers that must NOT re-grasp this --object (the object started to go when they opened).
@@ -3403,7 +3436,7 @@ def main():
         st["psets"].append(PSET[0])
     par_setup()
     st["tiltobj"] = ObjectTilt(log=note)
-    tmap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "tilt_map.json")
+    tmap_path = os.path.join(LOGDIR, "tilt_map.json")
     if "--tilt-relearn" in args and os.path.exists(tmap_path):
         os.remove(tmap_path)
     st["tiltobj"].load_map(tmap_path)
