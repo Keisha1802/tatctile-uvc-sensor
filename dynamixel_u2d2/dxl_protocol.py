@@ -25,20 +25,6 @@ ADDR_HW_ERROR_STATUS = 70
 ADDR_GOAL_PWM = 100               # 2 bytes: force cap in position modes 3 / 4
 ADDR_GOAL_CURRENT = 102           # 2 bytes
 ADDR_PROFILE_ACCELERATION = 108
-ADDR_PROFILE_VELOCITY = 112
-ADDR_GOAL_POSITION = 116
-ADDR_PRESENT_CURRENT = 126        # 2 bytes, signed (XC430: Present Load, 0.1 %)
-ADDR_PRESENT_VELOCITY = 128
-ADDR_PRESENT_POSITION = 132
-
-OP_MODE_POSITION = 3
-OP_MODE_EXT_POSITION = 4
-OP_MODE_CURRENT_POSITION = 5
-
-GOAL_CURRENT_FLEX = 350           # finger grip strength (GUI slider "Grip current", kept in calib.json)
-GOAL_CURRENT_ROT = 600
-GOAL_PWM_ROT = 600                # ~68 % of full PWM for the rotation servos
-PROFILE_VELOCITY = 120            # velocity-based profile: 0.229 rpm units (~165 deg/s top speed; the tactile
-                                  # controller closes at 150 deg/s, the servo must not be the slower one)
-PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2). Keep 10: the servo's own soft ramp is
-                                  # what makes the motion smooth (30 was jerky, 30 Nov)
+ADDR_PROFILE_VELOCITY = 50             # velocity-based profile: 0.229 rpm units (~69 deg/s top speed) - the gripper
+                                  # GUI's original value; the tactile controller's defaults (fast 45 deg/s) fit in it
+PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2): the soft ramp that makes the motion smooth

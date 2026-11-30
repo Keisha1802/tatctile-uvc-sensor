@@ -255,8 +255,6 @@ Options:
   --overclose=DEG    a finger may close this far PAST the taught closed pose (default 0 = never:
                      the taught closed pose is the mechanical end; going past it can break a link)
   --together         one controller for all fingers (contact = any sensor, depth = deepest)
-  --sync-lead=3      deg: a finger closing in free space more than this far AHEAD of the slowest closing finger
-                     slows until it is back in step (all fingers reach the object together). --no-sync = off
   --sensor=MODE      start the sensor program too (triple | dual | usb), same terminal; it ends
                      with this program. Its own options go after a lone "--".
   --udp=PORT         listen port (default 9870)
@@ -301,10 +299,10 @@ Options:
 Keys for datasets:  1 = success, 0 = fail, 2 = slip/drop  (labels the current episode = last g / a)
   --port=/dev/ttyUSB0 --baud=460800
   --dxl              DYNAMIXEL GRIPPER on the U2D2 (automatic when /dev/u2d2 is there and no ESP32 is): host/dxl_link.py
-                     gives the same 6-joint link (controller ID1-3 = flex 4-6, ID4-6 = rotation 1-3). Grips + limits
-                     come from the gripper GUI's dynamixel_u2d2/calib.json + poses.json (HOME = circular grip
-                     'normal', 3F PARALLEL = 'parallel') -> host/dxl/servo_grasp*.json at every start; learned
-                     values + logs in host/dxl/grasp_logs. --dxl-baud=57600 --dxl-current=(GUI grip current)
+                     gives the same 6-joint link (controller ID1-3 = flex 4-6, ID4-6 = rotation 1-3); the PID control
+                     and every default are EXACTLY the ones of the previous gripper. Grips + limits come from the
+                     gripper GUI's dynamixel_u2d2/calib.json + poses.json -> host/dxl/servo_grasp*.json at every start;
+                     learned values + logs in host/dxl/grasp_logs. --dxl-baud=57600 --dxl-current=(GUI grip current)
 
 Safety (same as servo_gui.py): stops sending on ERR / lost feedback (0.5 s), sustained load
 above --load-stop, a joint lagging its command by > 25 deg. A finger whose sensor stops
@@ -862,32 +860,20 @@ class SensorProc:
 def main():
     global POSES, LOGDIR
     args = sys.argv[1:]
-    # DYNAMIXEL GRIPPER (U2D2): --dxl, or automatic when the U2D2 is plugged in and no ESP32 is. Its settings
-    # come from the gripper GUI's JSON (dynamixel_u2d2/calib.json + poses.json) -> host/dxl/servo_grasp*.json
+    # DYNAMIXEL GRIPPER (U2D2): --dxl, or automatic when the U2D2 is plugged in and no ESP32 is. Only the servo link
+    # and the pose / log files change; the control (PID, speeds, guards) is the same as for the previous gripper
     use_dxl = "--dxl" in args
     if not use_dxl and opt(args, "port", None, str) is None and os.path.exists("/dev/u2d2") \
             and not glob.glob("/dev/serial/by-id/*CP210*") and not glob.glob("/dev/serial/by-id/*CH34*"):
         use_dxl = True
         print("[DXL] U2D2 found and no ESP32 -> Dynamixel gripper (--dxl)")
     args = [a for a in args if a != "--dxl"]
-    if use_dxl:                                          # Dynamixel gripper defaults (30 Nov): fast closing
-        for k_, v_ in (("speed", "150"), ("fast", "100"), ("fast-min", "100"), ("accel", "200"),
-                       ("pregrasp-unknown", "0"), ("pregrasp-margin", "0")):
-            # no pre-grasp stop: every finger brakes there at its OWN angle and starts again -> one finger always
-            # late (30 Nov). Fingers now run straight to the object; accel 200 = the servo profile's soft ramp
-            if not any(a.startswith(f"--{k_}=") for a in args):
-                args.insert(args.index("--") if "--" in args else len(args), f"--{k_}={v_}")   # before the sensor args
-        print("[DXL] speed " + opt(args, "speed", 0, str) + " deg/s until touch, fast " + opt(args, "fast", 0, str)
-              + " deg/s, accel " + opt(args, "accel", 0, str) + " deg/s^2 (--speed= --fast= --accel= to change)")
     if use_dxl:
         import dxl_link
         POSES = dxl_link.sync_poses()
         LOGDIR = os.path.join(dxl_link.OUT_DIR, "grasp_logs")      # learned values of the OTHER hand do not apply
         os.makedirs(LOGDIR, exist_ok=True)
         print(f"[DXL] logs + learned grips: {os.path.relpath(LOGDIR, os.path.dirname(os.path.abspath(__file__)))}")
-        if args and args[0] == "teach":
-            print("[DXL] note: the grips are re-read from the gripper GUI's poses.json at every start - "
-                  "set them there (save next to the grip)")
     BASE_POSES = POSES                                   # the normal pose set (grip type 'normal')
     pset = opt([a for a in args if a != "--"], "poses", "", str)
     if pset:                                             # a second pose set, e.g. PARALLEL gripping:
@@ -955,7 +941,7 @@ def main():
         link = fw.Link(port, baud)
         note(f"[INFO] {port} @ {baud}")
     if not fw.wait_ready(link):
-        sys.exit("[ERROR] no feedback within 6 s (DC power on? sketch at 460800? Dynamixel: servo power, IDs 1-6?)")
+        sys.exit("[ERROR] no feedback within 6 s (DC power on? sketch at 460800?)")
     rd = Reader(link); rd.start()
     time.sleep(0.3)
 
@@ -1027,8 +1013,6 @@ def main():
     fast_load = opt(args, "fast-load", 0.45)            # Nm: a finger in its fast approach that loads up (and
                                                          # rising) met the object EARLY -> slow at once
     accel = opt(args, "accel", 200.0)                   # deg/s^2: acceleration / braking of every joint
-    lag_time = opt(args, "lag-time", 0.15)              # s: servo + feedback delay allowed before slowing
-    sync_lead = 0.0 if "--no-sync" in args else opt(args, "sync-lead", 3.0)   # deg: closing fingers stay in step
     pg_margin = opt(args, "pregrasp-margin", 8.0)       # deg before the learned contact angle
     pg_unknown = opt(args, "pregrasp-unknown", 25.0)    # deg before the closed pose if nothing is learned
     pre_depth = opt(args, "pre-depth", 0.03)            # mm: the gel starts to feel the object ...
@@ -2733,22 +2717,9 @@ def main():
         if fg["act"] is not None:
             u_now = (fg["act"] - P_open[fg["j"]]) / span[fg["j"]]
             lag = abs(fg["u"] - u_now) * abs(span[fg["j"]])
-            # allowed lag grows with the speed (the servo + feedback need ~lag_time s): at 150 deg/s a fixed 4 deg
-            # throttled every finger to 15 % = ~23 deg/s (30 Nov)
-            lag_ok = max(4.0, abs(v_want) * lag_time)
-            if lag > lag_ok:
-                v_want *= max(0.15, 1.0 - (lag - lag_ok) / max(8.0, lag_ok))
-        # FINGERS IN STEP (30 Nov, Dynamixel: "one finger is always late"): while closing in free space a finger
-        # that is more than --sync-lead deg AHEAD of the slowest closing finger waits for it (slows smoothly),
-        # so all fingers arrive at the object together instead of one pushing it before the late one gets there
-        if sync_lead > 0 and key == "vd" and fg["act"] is not None and not fg["contact"]:
-            prog = lambda g: abs(g["act"] - P_open[g["j"]])
-            mates = [g for g in fingers if g["act"] is not None and not g["contact"] and g["phase"] == "close"]
-            if len(mates) >= 2 and fg in mates:
-                lead = prog(fg) - min(prog(g) for g in mates)
-                if lead > sync_lead:
-                    v_want *= max(0.1, 1.0 - (lead - sync_lead) / 6.0)
-        dt_ = st.get("dt", TICK)
+            if lag > 4.0:
+                v_want *= max(0.15, 1.0 - (lag - 4.0) / 8.0)
+        dt_ = TICK
         v = fg.get(key, 0.0)
         v += float(np.clip(v_want - v, -accel * dt_, accel * dt_))
         fg[key] = v
@@ -3699,10 +3670,7 @@ def main():
                 elif lag:
                     stop(f"ID {lag} not following (> 25 deg behind) -> stopped")
                 elif now >= t_next:
-                    # REAL loop period (30 Nov): the GUI / 3-D view makes one loop take 0.1-0.2 s, but the motion
-                    # integrated a fixed TICK = 0.05 s -> every speed ran at 1/2..1/4 of what was asked
-                    dt = min(0.15, max(TICK, now - st.get("t_ctl", now - TICK)))
-                    st["t_ctl"], st["dt"] = now, dt
+                    dt = TICK
                     if st.get("base_wait"):
                         far = [b for b in base_ids if abs(act[b] - (P_open[b] + B["off"][b])) > 3.0]
                         if not far or now - st["t_base_wait"] > 4.0:
@@ -3972,14 +3940,8 @@ def main():
                                 note(f"[WARN] ID {fg['id']} presses with {abs(fg['load']):.2f} Nm but its sensor feels "
                                      f"nothing: the object touches the finger OFF the gel pad")
                             # never command more than 3 deg ahead of the actual position in the closing direction
-                            if fg["contact"] or fg.get("pre"):
-                                fg["u"] = min(fg["u"], u_now + 3.0 * rate)       # on the object: <= 3 deg ahead
-                            elif fg["u"] >= fg.get("u_pg", 0.0):
-                                # past the pre-grasp angle, nothing felt yet: as far ahead as the speed needs
-                                # (a fixed 3 deg let the servo crawl at ~9 deg/s with --speed=150, 30 Nov:
-                                # the finger with a learned angle was always the late one)
-                                ahead = max(3.0, min(15.0, abs(fg.get("vd", 0.0)) * lag_time))
-                                fg["u"] = min(fg["u"], u_now + ahead * rate)
+                            if fg["contact"] or fg.get("pre") or fg["u"] >= fg.get("u_pg", 0.0):
+                                fg["u"] = min(fg["u"], u_now + 3.0 * rate)       # near the object: <= 3 deg ahead
                             else:
                                 fg["u"] = min(fg["u"], u_now + 12.0 * rate)      # free space: smooth_v slows first
                     if st["mode"] == "GRASP":
@@ -4053,16 +4015,6 @@ def main():
                             # (an object bigger than the learned one is met there: arrive at <= 20 deg/s)
                             togo_ = abs(fg.get("u_pg", 0.0) - fg["u"]) * abs(span[fg["j"]])
                             vlim[fg["j"]] = min(fast, max(fast_min, fast * togo_ / max(1.0, fast_ramp)))
-                    # FINGERS IN STEP (see smooth_v): a closing finger ahead of the slowest one waits for it
-                    if sync_lead > 0 and st["mode"] != "OPEN":
-                        cl_ = [fg for fg in fingers if not fg["contact"] and fg["phase"] == "close"
-                               and st["servo"][fg["j"]][0] is not None]
-                        if len(cl_) >= 2:
-                            pr_ = {fg["j"]: abs(st["servo"][fg["j"]][0] - P_open[fg["j"]]) for fg in cl_}
-                            slow_ = min(pr_.values())
-                            for j_, p_ in pr_.items():
-                                if p_ - slow_ > sync_lead and abs(tgt[j_] - P_open[j_]) > abs(cmd[j_] - P_open[j_]):
-                                    vlim[j_] *= max(0.05, 1.0 - (p_ - slow_ - sync_lead) / 6.0)
                     d_ = tgt - cmd
                     v_des = np.sign(d_) * np.minimum(vlim, np.sqrt(2.0 * accel * np.abs(d_)))
                     cmd_v = cmd_v + np.clip(v_des - cmd_v, -accel * dt, accel * dt)
