@@ -255,6 +255,8 @@ Options:
   --overclose=DEG    a finger may close this far PAST the taught closed pose (default 0 = never:
                      the taught closed pose is the mechanical end; going past it can break a link)
   --together         one controller for all fingers (contact = any sensor, depth = deepest)
+  --sync-lead=3      deg: a finger closing in free space more than this far AHEAD of the slowest closing finger
+                     slows until it is back in step (all fingers reach the object together). --no-sync = off
   --sensor=MODE      start the sensor program too (triple | dual | usb), same terminal; it ends
                      with this program. Its own options go after a lone "--".
   --udp=PORT         listen port (default 9870)
@@ -869,7 +871,10 @@ def main():
         print("[DXL] U2D2 found and no ESP32 -> Dynamixel gripper (--dxl)")
     args = [a for a in args if a != "--dxl"]
     if use_dxl:                                          # Dynamixel gripper defaults (30 Nov): fast closing
-        for k_, v_ in (("speed", "150"), ("fast", "100"), ("accel", "200")):   # accel = the servo profile's ramp
+        for k_, v_ in (("speed", "150"), ("fast", "100"), ("fast-min", "100"), ("accel", "200"),
+                       ("pregrasp-unknown", "0"), ("pregrasp-margin", "0")):
+            # no pre-grasp stop: every finger brakes there at its OWN angle and starts again -> one finger always
+            # late (30 Nov). Fingers now run straight to the object; accel 200 = the servo profile's soft ramp
             if not any(a.startswith(f"--{k_}=") for a in args):
                 args.insert(args.index("--") if "--" in args else len(args), f"--{k_}={v_}")   # before the sensor args
         print("[DXL] speed " + opt(args, "speed", 0, str) + " deg/s until touch, fast " + opt(args, "fast", 0, str)
@@ -1022,6 +1027,8 @@ def main():
     fast_load = opt(args, "fast-load", 0.45)            # Nm: a finger in its fast approach that loads up (and
                                                          # rising) met the object EARLY -> slow at once
     accel = opt(args, "accel", 200.0)                   # deg/s^2: acceleration / braking of every joint
+    lag_time = opt(args, "lag-time", 0.15)              # s: servo + feedback delay allowed before slowing
+    sync_lead = 0.0 if "--no-sync" in args else opt(args, "sync-lead", 3.0)   # deg: closing fingers stay in step
     pg_margin = opt(args, "pregrasp-margin", 8.0)       # deg before the learned contact angle
     pg_unknown = opt(args, "pregrasp-unknown", 25.0)    # deg before the closed pose if nothing is learned
     pre_depth = opt(args, "pre-depth", 0.03)            # mm: the gel starts to feel the object ...
@@ -2726,9 +2733,22 @@ def main():
         if fg["act"] is not None:
             u_now = (fg["act"] - P_open[fg["j"]]) / span[fg["j"]]
             lag = abs(fg["u"] - u_now) * abs(span[fg["j"]])
-            if lag > 4.0:
-                v_want *= max(0.15, 1.0 - (lag - 4.0) / 8.0)
-        dt_ = TICK
+            # allowed lag grows with the speed (the servo + feedback need ~lag_time s): at 150 deg/s a fixed 4 deg
+            # throttled every finger to 15 % = ~23 deg/s (30 Nov)
+            lag_ok = max(4.0, abs(v_want) * lag_time)
+            if lag > lag_ok:
+                v_want *= max(0.15, 1.0 - (lag - lag_ok) / max(8.0, lag_ok))
+        # FINGERS IN STEP (30 Nov, Dynamixel: "one finger is always late"): while closing in free space a finger
+        # that is more than --sync-lead deg AHEAD of the slowest closing finger waits for it (slows smoothly),
+        # so all fingers arrive at the object together instead of one pushing it before the late one gets there
+        if sync_lead > 0 and key == "vd" and fg["act"] is not None and not fg["contact"]:
+            prog = lambda g: abs(g["act"] - P_open[g["j"]])
+            mates = [g for g in fingers if g["act"] is not None and not g["contact"] and g["phase"] == "close"]
+            if len(mates) >= 2 and fg in mates:
+                lead = prog(fg) - min(prog(g) for g in mates)
+                if lead > sync_lead:
+                    v_want *= max(0.1, 1.0 - (lead - sync_lead) / 6.0)
+        dt_ = st.get("dt", TICK)
         v = fg.get(key, 0.0)
         v += float(np.clip(v_want - v, -accel * dt_, accel * dt_))
         fg[key] = v
@@ -3679,7 +3699,10 @@ def main():
                 elif lag:
                     stop(f"ID {lag} not following (> 25 deg behind) -> stopped")
                 elif now >= t_next:
-                    dt = TICK
+                    # REAL loop period (30 Nov): the GUI / 3-D view makes one loop take 0.1-0.2 s, but the motion
+                    # integrated a fixed TICK = 0.05 s -> every speed ran at 1/2..1/4 of what was asked
+                    dt = min(0.15, max(TICK, now - st.get("t_ctl", now - TICK)))
+                    st["t_ctl"], st["dt"] = now, dt
                     if st.get("base_wait"):
                         far = [b for b in base_ids if abs(act[b] - (P_open[b] + B["off"][b])) > 3.0]
                         if not far or now - st["t_base_wait"] > 4.0:
@@ -4024,6 +4047,16 @@ def main():
                             # (an object bigger than the learned one is met there: arrive at <= 20 deg/s)
                             togo_ = abs(fg.get("u_pg", 0.0) - fg["u"]) * abs(span[fg["j"]])
                             vlim[fg["j"]] = min(fast, max(fast_min, fast * togo_ / max(1.0, fast_ramp)))
+                    # FINGERS IN STEP (see smooth_v): a closing finger ahead of the slowest one waits for it
+                    if sync_lead > 0 and st["mode"] != "OPEN":
+                        cl_ = [fg for fg in fingers if not fg["contact"] and fg["phase"] == "close"
+                               and st["servo"][fg["j"]][0] is not None]
+                        if len(cl_) >= 2:
+                            pr_ = {fg["j"]: abs(st["servo"][fg["j"]][0] - P_open[fg["j"]]) for fg in cl_}
+                            slow_ = min(pr_.values())
+                            for j_, p_ in pr_.items():
+                                if p_ - slow_ > sync_lead and abs(tgt[j_] - P_open[j_]) > abs(cmd[j_] - P_open[j_]):
+                                    vlim[j_] *= max(0.05, 1.0 - (p_ - slow_ - sync_lead) / 6.0)
                     d_ = tgt - cmd
                     v_des = np.sign(d_) * np.minimum(vlim, np.sqrt(2.0 * accel * np.abs(d_)))
                     cmd_v = cmd_v + np.clip(v_des - cmd_v, -accel * dt, accel * dt)
