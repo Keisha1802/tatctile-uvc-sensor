@@ -147,11 +147,22 @@ def sync_poses():
     lim_c = [deg(f, flex[f][1] - flex[f][0]) for f in FLEX]
     out = {}
     home_o, home_c = grip_rel("HOME OPEN", flex, saved), grip_rel("HOME CLOSE", flex, saved)
+    # EACH GRIP CLOSES ITS FINGERS AS FAR AS ITS OWN SAVED CLOSE POSE (30 Nov: in the GUI the 3F PARALLEL CLOSE
+    # pose put the pads on the object at ID5 -78.8 / ID6 -70.9, but the controller closed every grip only to the
+    # circular grip's angles / the calibrated CLOSE (-72.5 / -66.7) and stopped short of it). A finger that the
+    # grip keeps open (2F: finger 3) closes like the circular grip. Max closed per finger = the furthest of
+    # the calibrated CLOSE and every saved close pose.
+    sets_rel = {}
     for nm, (a, b) in SETS.items():
         o, c = grip_rel(a, flex, saved), grip_rel(b, flex, saved)
-        if nm != "normal":                              # fingers: the circular grip's; pads: this grip's rotation
+        if nm != "normal":                              # open: the circular grip's fingers; pads: this grip's
+            c = {**{f: (c[f] if abs(c[f] - home_o[f]) > 60 else home_c[f]) for f in FLEX}, **{r: o[r] for r in ROT}}
             o = {**{f: home_o[f] for f in FLEX}, **{r: o[r] for r in ROT}}
-            c = {**{f: home_c[f] for f in FLEX}, **{r: o[r] for r in ROT}}
+        sets_rel[nm] = (a, b, o, c)
+    far = {f: max([flex[f][1] - flex[f][0]] + [sr[3][f] for sr in sets_rel.values()],
+                  key=lambda t: t * (1 if flex[f][1] >= flex[f][0] else -1)) for f in FLEX}
+    lim_c = [round(deg(f, far[f]) - 2.0, 2) for f in FLEX]   # 2 deg beyond: the controller keeps 1 deg inside it
+    for nm, (a, b, o, c) in sets_rel.items():
         path = os.path.join(OUT_DIR, "servo_grasp.json" if nm == "normal" else f"servo_grasp_{nm}.json")
         try:
             p = json.load(open(path))

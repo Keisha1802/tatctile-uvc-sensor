@@ -883,6 +883,8 @@ def main():
                 args.insert(args.index("--") if "--" in args else len(args), f"--{k_}={v_}")
         if "--loadlimit" not in args and not any(a.startswith("--loadlimit=") for a in args):
             args.insert(args.index("--") if "--" in args else len(args), "--no-loadlimit")
+        if "--own-fingers" not in args:
+            args.insert(args.index("--") if "--" in args else len(args), "--own-fingers")
         if "--no-grip-ff" not in args and "--grip-ff" not in args:
             args.insert(args.index("--") if "--" in args else len(args), "--grip-ff")
         print("[DXL] grasp preset: " + " ".join(f"{k_}={opt(args, k_, '', str)}" for k_ in DXL_PRESET)
@@ -974,7 +976,8 @@ def main():
         sys.exit(f"[ERROR] teach both poses first (missing in {POSES}):\n"
                  f"  ./run.sh --script=servo_grasp.py teach open\n  ./run.sh --script=servo_grasp.py teach closed")
     P_open, P_closed = np.array(P_open, float), np.array(P_closed, float)
-    if POSES != BASE_POSES:                              # every grip type closes ID1-3 like the CIRCULAR
+    own_fingers = "--own-fingers" in args                # each grip type keeps ITS OWN ID1-3 closed pose
+    if POSES != BASE_POSES and not own_fingers:          # every grip type closes ID1-3 like the CIRCULAR
         try:                                             # (normal) grip: only ID4-6 come from the pose set
             b_ = json.load(open(BASE_POSES))
             P_open[:N // 2] = np.array(b_["open"], float)[:N // 2]
@@ -1008,7 +1011,7 @@ def main():
                 nm = "normal" if path == base_json else os.path.basename(path)[len("servo_grasp_"):-5]
                 out[nm] = (path, np.array(p_["open"], float), np.array(p_["closed"], float))
                 sets_path[nm] = path
-        if "normal" in out:                              # ID1-3 of every grip type = the circular grip's
+        if "normal" in out and not own_fingers:          # ID1-3 of every grip type = the circular grip's
             for nm, (path, Po_, Pc_) in out.items():
                 Po_[:N // 2], Pc_[:N // 2] = out["normal"][1][:N // 2], out["normal"][2][:N // 2]
         return out
