@@ -872,15 +872,17 @@ def main():
         # DYNAMIXEL GRASP PRESET (30 Nov: "tighten faster, PID on, maximum grasp"). The PID itself is unchanged,
         # only its settings: the XC330 fingers are softer than the old ones, so the squeeze needs more speed,
         # gain and travel. Each one can still be given on the command line (it then wins).
-        DXL_PRESET = {"fast": "90", "speed": "20", "pre-speed": "10", "search": "12", "vmax": "20", "kp": "40",
+        DXL_PRESET = {"load-share": "15", "fast": "90", "speed": "20", "pre-speed": "10", "search": "12", "vmax": "20", "kp": "40",
                       "ki": "4", "excursion": "25", "depth-ref": "0.6", "grip-load": "0.6", "load-stop": "0.9"}
         for k_, v_ in DXL_PRESET.items():
             if not any(a.startswith(f"--{k_}=") for a in args):
                 args.insert(args.index("--") if "--" in args else len(args), f"--{k_}={v_}")
         if "--loadlimit" not in args and not any(a.startswith("--loadlimit=") for a in args):
             args.insert(args.index("--") if "--" in args else len(args), "--no-loadlimit")
+        if "--no-grip-ff" not in args and "--grip-ff" not in args:
+            args.insert(args.index("--") if "--" in args else len(args), "--grip-ff")
         print("[DXL] grasp preset: " + " ".join(f"{k_}={opt(args, k_, '', str)}" for k_ in DXL_PRESET)
-              + " no-loadlimit (override any with --name=value)")
+              + " no-loadlimit grip-ff (override any with --name=value, --no-grip-ff)")
         import dxl_link
         POSES = dxl_link.sync_poses()
         LOGDIR = os.path.join(dxl_link.OUT_DIR, "grasp_logs")      # learned values of the OTHER hand do not apply
@@ -1091,6 +1093,14 @@ def main():
     md_wd = opt(args, "md-wd", 10.0)                     # deg per mm of depth difference
     md_wl = opt(args, "md-wl", 20.0)                     # deg per Nm of load ABOVE --load-ff x --grip-load
     load_ff = opt(args, "load-ff", 0.75)                 # x grip-load: common squeeze tapers to 0 from here
+    # --grip-ff: that taper for EVERY grip (not only --ctrl=modal / mounted / refine=hold): the common squeeze
+    # slows down as the most loaded finger nears --grip-load and stops just below it, instead of running into
+    # the force guard, backing off and pushing again ("load limit reached again", Dynamixel 30 Nov)
+    grip_ff = "--grip-ff" in args
+    # LOAD SHARING (--load-share=K deg/s per N*m, 0 = off): zero-sum term on the touching pads that evens out
+    # their SERVO LOADS (a finger above the mean opens a little, one below closes), next to the depth balance.
+    # Parallel grip: the lone finger is meant to carry the force of two (load weight = depth weight^1.5).
+    load_share = opt(args, "load-share", 0.0)
     excursion = opt(args, "excursion", 10.0)             # deg: PID may move a finger this far from where it touched
                                                          # (the force is limited by --grip-load / --load-stop)
     grip_load = opt(args, "grip-load", 0.8)              # Nm: a finger above this never closes further, it backs off
@@ -1512,7 +1522,7 @@ def main():
             if e != 0.0 and v == v_unsat:
                 st["c_i"] = float(np.clip(st["c_i"] + e * dt_s, -0.1, 0.1))
             st["c_v"], st["c_e"] = (v if abs(v) >= 0.05 else 0.0), e
-        if modal or mounted or rf_hold:
+        if modal or mounted or rf_hold or grip_ff:
             Lmax = max(abs(g["load"]) for g in free)             # load feed-forward on the common grip
             Lcap = mt_load if mounted else grip_load
             L0 = load_ff * Lcap
@@ -1540,6 +1550,14 @@ def main():
                 diff = 0.0
             fg["bal_i"] = float(np.clip(fg.get("bal_i", 0.0) + diff * TICK, -0.05, 0.05))
             fg["bal"] = kb * diff + kbi * fg["bal_i"]
+        if load_share > 0 and len(free) >= 2:
+            wl = {g["id"]: PW.get(g["id"], 1.0) ** 1.5 for g in free}
+            ln = {g["id"]: abs(g["load"]) / wl[g["id"]] for g in free}
+            lm = float(np.mean(list(ln.values())))
+            for fg in free:
+                el = lm - ln[fg["id"]]                    # > 0: carries less than its share -> close a bit
+                if abs(el) > 0.03:                        # N*m dead band
+                    fg["bal"] += load_share * el * wl[fg["id"]]
         _zero_sum(free)
         centre(free)            # every grip type: the same angle centring (parallel: + the pair's align offsets)
 
