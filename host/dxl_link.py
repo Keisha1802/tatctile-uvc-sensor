@@ -185,6 +185,7 @@ class DxlLink:
         self.zero = {f: self.flex[f][0] for f in FLEX}
         self.zero.update({r: rot_home[r] for r in ROT})
         self.t_temp = {}
+        self.reboot_t, self.last = {}, {}
         self.turn = {}                                   # encoder frame: whole turns found at the first read
         self.lock = threading.Lock()
         self.dead_until = 0.0
@@ -323,12 +324,24 @@ class DxlLink:
                         continue
                     why = ", ".join(n for b, n in ((0, "voltage"), (2, "overheat"), (3, "encoder"), (4, "shock"),
                                                    (5, "OVERLOAD")) if err >> b & 1) or str(err)
-                    print(f"[DXL] !! ID {i}: hardware error {err} ({why}) -> torque was off; rebooting it", flush=True)
+                    if i in self.reboot_t:
+                        continue
+                    tc, _, _ = self.pk.read1ByteTxRx(self.port, i, PROTO.ADDR_PRESENT_TEMPERATURE)
+                    print(f"[DXL] !! ID {i}: hardware error {err} ({why}, {tc} deg C) -> torque was off; rebooting it",
+                          flush=True)
                     self.pk.reboot(self.port, i)
-                    time.sleep(0.6)
+                    self.reboot_t[i] = time.monotonic()      # NO waiting here: the bus keeps reading the others
                     self.turn.pop(i, None)                   # reboot restarts the multi-turn count
-                    self._setup_one(i)
                     self.n_hw = getattr(self, "n_hw", 0) + 1
+                for i, t_ in list(self.reboot_t.items()):    # rebooted servos: set up again once they are back
+                    if time.monotonic() - t_ < 0.6:
+                        continue
+                    if self._setup_one(i):
+                        del self.reboot_t[i]
+                    elif time.monotonic() - t_ > 5.0:
+                        print(f"[DXL] !! ID {i}: does not come back after the reboot - check its cable / power",
+                              flush=True)
+                        del self.reboot_t[i]
             except Exception as e:
                 self._lost(e)
             finally:
@@ -348,9 +361,13 @@ class DxlLink:
             finally:
                 self.port.is_using = False
             out = []
+            now = time.monotonic()
             for i in ORDER:
-                if not self.sr.isAvailable(i, ADDR_FB, LEN_FB):
-                    out.append(None)
+                if i in self.reboot_t or not self.sr.isAvailable(i, ADDR_FB, LEN_FB):
+                    # a servo rebooting (~0.6 s) or one missed answer: its last reading for up to 2 s, so the
+                    # controller does not stop the whole grasp ('feedback stopped', 30 Nov 14:30)
+                    lv = self.last.get(i)
+                    out.append(lv[1] if lv and now - lv[0] < 2.0 else None)
                     continue
                 raw = s16(self.sr.getData(i, 126, 2))
                 vel = s32(self.sr.getData(i, 128, 4))
@@ -364,6 +381,7 @@ class DxlLink:
                 sgn = tick_to_ctrl(i, 1, self.flex) / (2 * math.pi / TPR)
                 out.append(dict(pos=tick_to_ctrl(i, rel, self.flex), load=load * sgn,
                                 vel=vel * 0.229 * 2 * math.pi / 60.0 * sgn))
+                self.last[i] = (now, out[-1])
             return out if res == COMM_SUCCESS or any(x is not None for x in out) else None
 
     def lines(self, secs):
