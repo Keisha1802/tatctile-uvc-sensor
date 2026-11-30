@@ -15,8 +15,9 @@ from dynamixel_sdk import *
 import time
 
 import os
-DEVICENAME = os.environ.get("DXL_PORT") or ("/dev/u2d2" if os.path.exists("/dev/u2d2") else "/dev/ttyUSB0")
-BAUDRATE = 57600
+import dxl_protocol as PROTO            # the ONE servo protocol of the gripper (port, baud, profile ...)
+DEVICENAME = PROTO.DEVICENAME
+BAUDRATE = PROTO.BAUDRATE
 FLEX_IDS = [4, 5, 6]
 TARGET = 1700
 
@@ -52,8 +53,8 @@ for i in FLEX_IDS:
     # mode 5 + limited current (safe even if something jams)
     packet.write1ByteTxRx(port, i, ADDR_OPERATING_MODE, 5)
     packet.write2ByteTxRx(port, i, ADDR_GOAL_CURRENT, 200)
-    packet.write4ByteTxRx(port, i, ADDR_PROFILE_ACCELERATION, 8)
-    packet.write4ByteTxRx(port, i, ADDR_PROFILE_VELOCITY, 40)
+    packet.write4ByteTxRx(port, i, ADDR_PROFILE_ACCELERATION, PROTO.PROFILE_ACCELERATION)
+    packet.write4ByteTxRx(port, i, ADDR_PROFILE_VELOCITY, PROTO.PROFILE_VELOCITY)
     # torque ON, kirim ke 1700
     packet.write1ByteTxRx(port, i, ADDR_TORQUE_ENABLE, 1)
     packet.write4ByteTxRx(port, i, ADDR_GOAL_POSITION, TARGET)

@@ -19,8 +19,9 @@ from dynamixel_sdk import *
 import time
 
 import os
-DEVICENAME = os.environ.get("DXL_PORT") or ("/dev/u2d2" if os.path.exists("/dev/u2d2") else "/dev/ttyUSB0")
-BAUDRATE = 57600
+import dxl_protocol as PROTO            # the ONE servo protocol of the gripper (port, baud, profile ...)
+DEVICENAME = PROTO.DEVICENAME
+BAUDRATE = PROTO.BAUDRATE
 FLEX_IDS = [4, 5, 6]
 TARGET = 1700              # wanted open position
 

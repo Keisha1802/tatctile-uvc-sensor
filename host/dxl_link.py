@@ -44,21 +44,21 @@ except ImportError:                              # the gripper's own venv has it
     except ImportError:
         sys.exit("[ERROR] dynamixel_sdk missing:  .venv/bin/pip install dynamixel-sdk")
 
-FLEX, ROT = [4, 5, 6], [1, 2, 3]
+sys.path.insert(0, DXL_DIR)
+import dxl_protocol as PROTO                     # the SAME servo protocol as the gripper GUI (one file, both use it)
+
+FLEX, ROT = PROTO.FLEX_IDS, PROTO.ROT_IDS
 ORDER = FLEX + ROT                               # controller index i -> Dynamixel ID
 TPR = 4096                                       # ticks per turn
-ADDR_MODE, ADDR_PWM_LIMIT, ADDR_CUR_LIMIT, ADDR_TORQUE = 11, 36, 38, 64
-ADDR_GOAL_PWM, ADDR_GOAL_CUR, ADDR_ACC, ADDR_VEL, ADDR_GOAL_POS = 100, 102, 108, 112, 116
+ADDR_MODE, ADDR_PWM_LIMIT, ADDR_CUR_LIMIT, ADDR_TORQUE = (PROTO.ADDR_OPERATING_MODE, PROTO.ADDR_PWM_LIMIT,
+                                                    PROTO.ADDR_CURRENT_LIMIT, PROTO.ADDR_TORQUE_ENABLE)
+ADDR_GOAL_PWM, ADDR_GOAL_CUR, ADDR_ACC, ADDR_VEL, ADDR_GOAL_POS = (PROTO.ADDR_GOAL_PWM, PROTO.ADDR_GOAL_CURRENT,
+                                                                   PROTO.ADDR_PROFILE_ACCELERATION,
+                                                                   PROTO.ADDR_PROFILE_VELOCITY, PROTO.ADDR_GOAL_POSITION)
+ADDR_DRIVE_MODE = PROTO.ADDR_DRIVE_MODE
 ADDR_FB, LEN_FB = 126, 10                        # 126 current|load (2), 128 velocity (4), 132 position (4)
 NM_PER_MA = 0.92 / 800.0
 ROT_STALL_NM = 1.9
-GOAL_PWM_ROT = 600
-# SMOOTH MOTION: the controller sends a new (ramped) target every 50 ms. In the default velocity-based profile
-# the servo dashed to each step and stopped -> jerky (30 Nov). TIME-BASED profile (Drive Mode bit 2): every new
-# goal is reached in PROFILE_MS with PROFILE_ACC_MS ramps -> the 50 ms steps blend into one smooth motion.
-ADDR_DRIVE_MODE = 10                             # EEPROM (torque off to change; stored, done once per servo)
-PROFILE_MS = 90                                  # > the 50 ms command period: no stop between two steps
-PROFILE_ACC_MS = 30
 
 
 def s16(v):
@@ -168,20 +168,18 @@ def sync_poses():
 
 # ---------------------------------------------------------------- the link
 class DxlLink:
-    def __init__(self, port=None, baud=57600, args=()):
+    def __init__(self, port=None, baud=PROTO.BAUDRATE, args=()):
         def opt(name, default, cast=float):
             for a in args:
                 if a.startswith(f"--{name}="):
                     return cast(a.split("=", 1)[1])
             return default
-        self.port_name = port or os.environ.get("DXL_PORT") or ("/dev/u2d2" if os.path.exists("/dev/u2d2") else "/dev/ttyUSB0")
+        self.port_name = port or PROTO.DEVICENAME
         self.baud = baud
         self.nm_per_ma = opt("dxl-nm-per-ma", NM_PER_MA)
         self.rot_nm = opt("dxl-rot-nm", ROT_STALL_NM)
         self.flex, rot_home, gui = load_calib()
-        self.cur = int(opt("dxl-current", gui.get("grip_current", 350), int))
-        self.prof_ms = int(opt("dxl-profile-ms", PROFILE_MS, int))
-        self.prof_acc = min(self.prof_ms // 2, int(opt("dxl-profile-acc-ms", PROFILE_ACC_MS, int)))
+        self.cur = int(opt("dxl-current", gui.get("grip_current", PROTO.GOAL_CURRENT_FLEX), int))
         self.zero = {f: self.flex[f][0] for f in FLEX}
         self.zero.update({r: rot_home[r] for r in ROT})
         self.turn = {}                                   # encoder frame: whole turns found at the first read
@@ -252,14 +250,14 @@ class DxlLink:
                     print(f"[DXL] ID {i}: no answer")
                     continue
                 dm, res3, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_DRIVE_MODE)
-                need_dm = res3 == COMM_SUCCESS and not dm & 0x04
+                need_dm = res3 == COMM_SUCCESS and bool(dm & 0x04)   # velocity-based profile, like the GUI
                 if mode != want or need_dm:                  # one servo at a time: the others keep holding
                     self._w(self.pk.write1ByteTxRx, i, ADDR_TORQUE, 0)
                     if mode != want and not self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, want) and want == 5:
                         want = 4
                         self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, 4)
-                    if need_dm and self._w(self.pk.write1ByteTxRx, i, ADDR_DRIVE_MODE, dm | 0x04):
-                        print(f"[DXL] ID {i}: time-based profile on (stored in the servo)")
+                    if need_dm and self._w(self.pk.write1ByteTxRx, i, ADDR_DRIVE_MODE, dm & ~0x04):
+                        print(f"[DXL] ID {i}: profile back to velocity-based (same as the gripper GUI)")
                 if want == 5:
                     lim, r_, _ = self.pk.read2ByteTxRx(self.port, i, ADDR_CUR_LIMIT)
                     gc = min(self.cur, lim) if r_ == COMM_SUCCESS and lim > 0 else self.cur
@@ -267,11 +265,11 @@ class DxlLink:
                     cap = f"current {gc}"
                 else:
                     lim, r_, _ = self.pk.read2ByteTxRx(self.port, i, ADDR_PWM_LIMIT)
-                    pw = min(GOAL_PWM_ROT, lim) if r_ == COMM_SUCCESS and lim > 0 else GOAL_PWM_ROT
+                    pw = min(PROTO.GOAL_PWM_ROT, lim) if r_ == COMM_SUCCESS and lim > 0 else PROTO.GOAL_PWM_ROT
                     self._w(self.pk.write2ByteTxRx, i, ADDR_GOAL_PWM, pw)
                     cap = f"PWM {pw}"
-                self._w(self.pk.write4ByteTxRx, i, ADDR_ACC, self.prof_acc)     # time-based: milliseconds
-                self._w(self.pk.write4ByteTxRx, i, ADDR_VEL, self.prof_ms)
+                self._w(self.pk.write4ByteTxRx, i, ADDR_ACC, PROTO.PROFILE_ACCELERATION)
+                self._w(self.pk.write4ByteTxRx, i, ADDR_VEL, PROTO.PROFILE_VELOCITY)
                 self._w(self.pk.write4ByteTxRx, i, ADDR_GOAL_POS, pos & 0xFFFFFFFF)   # hold where it is
                 self._w(self.pk.write1ByteTxRx, i, ADDR_TORQUE, 1)
                 print(f"[DXL] ID {i} ({'flex' if i in FLEX else 'rot'}): mode {want}, cap {cap}, holds at {s32(pos)}")

@@ -1,8 +1,9 @@
 from dynamixel_sdk import *
 
 import os
-DEVICENAME = os.environ.get("DXL_PORT") or ("/dev/u2d2" if os.path.exists("/dev/u2d2") else "/dev/ttyUSB0")
-BAUDRATE = 57600
+import dxl_protocol as PROTO            # the ONE servo protocol of the gripper (port, baud, profile ...)
+DEVICENAME = PROTO.DEVICENAME
+BAUDRATE = PROTO.BAUDRATE
 
 OLD_ID = 2
 NEW_ID = 3

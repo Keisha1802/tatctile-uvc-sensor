@@ -7,8 +7,9 @@ import time
 # ==========================
 
 import os
-DEVICENAME = os.environ.get("DXL_PORT") or ("/dev/u2d2" if os.path.exists("/dev/u2d2") else "/dev/ttyUSB0")
-BAUDRATE = 57600
+import dxl_protocol as PROTO            # the ONE servo protocol of the gripper (port, baud, profile ...)
+DEVICENAME = PROTO.DEVICENAME
+BAUDRATE = PROTO.BAUDRATE
 PROTOCOL_VERSION = 2.0
 
 DXL_IDS = [1, 2, 3]

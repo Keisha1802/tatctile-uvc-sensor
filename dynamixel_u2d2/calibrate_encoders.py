@@ -26,8 +26,9 @@ import time
 
 from dynamixel_sdk import COMM_SUCCESS, PacketHandler, PortHandler
 
-DEVICENAME = os.environ.get("DXL_PORT") or ("/dev/u2d2" if os.path.exists("/dev/u2d2") else "/dev/ttyUSB0")
-BAUDRATE = 57600
+import dxl_protocol as PROTO            # the ONE servo protocol of the gripper (port, baud, profile ...)
+DEVICENAME = PROTO.DEVICENAME
+BAUDRATE = PROTO.BAUDRATE
 ROT_IDS, FLEX_IDS = [1, 2, 3], [4, 5, 6]
 ROT_TARGET, FLEX_OPEN = 2048, 1700
 CLOSE_MARGIN = 40                 # ticks short of the measured hard stop (3.5 deg): never push into it

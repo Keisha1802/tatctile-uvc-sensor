@@ -8,9 +8,10 @@ import time
 # DYNAMIXEL CONFIG
 # ============================================================
 import os
-DEVICENAME = os.environ.get("DXL_PORT") or ("/dev/u2d2" if os.path.exists("/dev/u2d2") else "/dev/ttyUSB0")
-BAUDRATE = 57600
-PROTOCOL_VERSION = 2.0
+import dxl_protocol as PROTO            # the ONE servo protocol shared with the tactile controller (dxl_link.py)
+DEVICENAME = PROTO.DEVICENAME
+BAUDRATE = PROTO.BAUDRATE
+PROTOCOL_VERSION = PROTO.PROTOCOL_VERSION
 
 ROT_IDS  = [1, 2, 3]
 FLEX_IDS = [4, 5, 6]
@@ -33,7 +34,7 @@ OP_MODE_CURRENT_POSITION  = 5     # current-based position = anti-overload
 OP_MODE_EXT_POSITION      = 4     # extended (multi-turn) position: XC430 has no current sensor
 ADDR_PWM_LIMIT            = 36    # EEPROM, 2 bytes, 0..885
 ADDR_GOAL_PWM             = 100   # 2 bytes: force cap in position modes 3 / 4
-GOAL_PWM_ROT              = 600   # ~68 % of full PWM for the rotation servos (XC430)
+GOAL_PWM_ROT              = PROTO.GOAL_PWM_ROT   # ~68 % of full PWM for the rotation servos (XC430)
 LOAD_STALL_PWM            = 780   # present LOAD units (0.1 %) used as 'goal current' for the stall check
 MOTOR_MODE = {}                   # id -> "current" (XC330, mode 5) / "pwm" (XC430, mode 4)
 
@@ -111,7 +112,7 @@ def calib_update(fn):
 # NOTE: Goal Current is REJECTED by the servo if it exceeds Current Limit
 # (addr 38, default 1193 on XM430-W350). The old code wrote 2000, the servo
 # silently refused it, and the current cap you thought you had never applied.
-GOAL_CURRENT_FLEX = 350     # finger grip strength (raise if too weak; GUI slider "Grip current")
+GOAL_CURRENT_FLEX = PROTO.GOAL_CURRENT_FLEX     # finger grip strength (raise if too weak; GUI slider "Grip current")
 try:
     GOAL_CURRENT_FLEX = int(_GUI.get("grip_current", GOAL_CURRENT_FLEX))   # last slider value (calib.json)
 except (TypeError, ValueError):
@@ -127,8 +128,8 @@ STALL_CURRENT_RATIO = 0.9
 STALL_TIME          = 2.0     # seconds
 STALL_POS_EPS       = 5       # ticks considered "not moving"
 
-PROFILE_VELOCITY     = 50
-PROFILE_ACCELERATION = 10
+PROFILE_VELOCITY     = PROTO.PROFILE_VELOCITY
+PROFILE_ACCELERATION = PROTO.PROFILE_ACCELERATION
 
 # ============================================================
 # PRESETS  format: (name, {rot_id: val}, {flex_id: val})
@@ -351,7 +352,7 @@ def setup_motor(dxl_id):
                   ADDR_TORQUE_ENABLE, 0, "torque off")
     checked_write(packetHandler.write1ByteTxRx, dxl_id,
                   ADDR_OPERATING_MODE, OP_MODE_CURRENT_POSITION, "op mode")
-    # the tactile controller (host/dxl_link.py) switches the servos to the TIME-based profile (Drive Mode bit 2,
+    # an older tactile controller version switched the servos to the TIME-based profile (Drive Mode bit 2,
     # stored in EEPROM). This GUI's profile values are VELOCITY-based -> switch it back, or 50 = 50 ms = a dash
     dm, res_, _ = packetHandler.read1ByteTxRx(portHandler, dxl_id, 10)
     if res_ == COMM_SUCCESS and dm & 0x04:
