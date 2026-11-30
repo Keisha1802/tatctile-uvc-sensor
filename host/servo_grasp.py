@@ -940,10 +940,14 @@ def main():
         args, sensor_args = args[:i], args[i + 1:]
     sensor_mode = opt(args, "sensor", None, str)       # triple | dual | usb | none
     if use_dxl:                                          # Dynamixel gripper: lower depth filter (30 Nov: the flow showed
-        for k_, v_ in (("depth-min", "0.02"), ("depth-open", "0")):   # the touch, the depth stayed ~0.09 mm)
-            if not any(a.lower().startswith(f"--{k_}=") for a in sensor_args):
+        for k_, v_ in (("depth-min", "0.02"), ("depth-open", "0"), ("udp-grid", "48")):   # the touch, the depth
+            if not any(a.lower().startswith(f"--{k_}=") for a in sensor_args):          # stayed ~0.09 mm)
                 sensor_args.append(f"--{k_}={v_}")
-        print("[DXL] sensor depth filter: " + " ".join(a for a in sensor_args if a.startswith("--depth-"))
+        if "--no-texture" in sensor_args:                # TEXTURE mode: as much of the flow's texture as possible
+            sensor_args.remove("--no-texture")
+        elif "--texture" not in sensor_args:
+            sensor_args.append("--texture")
+        print("[DXL] sensor: " + " ".join(a for a in sensor_args if a.startswith(("--depth-", "--texture", "--udp-grid")))
               + "  (change after '--', e.g. -- --depth-min=0.03 --depth-gain=1.5)")
     notes = []
 

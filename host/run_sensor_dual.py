@@ -1171,8 +1171,10 @@ def main():
         rsf.set_tracking(base, "single")
     print(f"[TRACK] reference tracking: {getattr(base, 'tracking_mode', 'single').upper()} "
           f"('t' = toggle single / adaptive flow chaining)")
-    if "detail" in args or "texture" in args:
+    if "detail" in args or "texture" in args or "--texture" in args:
         DETAIL["mode"] = "fine"
+    # --depth-min / --depth-open / --depth-gain / --texture: BEFORE the process / thread split (every mode)
+    rsf.apply_depth_overrides(base, sys.argv[1:])
     for _m in ("residual", "depth", "fine"):
         if f"detail={_m}" in args:
             DETAIL["mode"] = _m
@@ -1221,7 +1223,7 @@ def main():
         # refinement 5 -> 2 iterations. Measured on the Pi 5 with real frames: flow
         # 15.7 -> 12.2 ms (alone); flow differs by ~0.03 px median (~ the sensor's static
         # flow noise). --dis=full keeps the deltact_plus settings.
-        if "--dis=full" not in args:
+        if "--dis=full" not in args and "--texture" not in args:
             base.dis_grad_iters, base.dis_var_iters = 12, 2
             print("[INFO] DIS light for dual (grad 12, var 2; ~0.03 px from full). "
                   "--dis=full = deltact_plus default (16, 5)")
@@ -1296,7 +1298,6 @@ def main():
     ros = (tactile_ros.TactileROS([cm[0] for cm in cams], topt["ns"], topt["img_hz"],
                                   udp=topt["udp"], ros=topt["ros"], udp_grid=topt.get("udp_grid", 24)) if topt["on"] else None)
 
-    rsf.apply_depth_overrides(base, sys.argv[1:])
     aopt = adaptive_ref.parse_args(sys.argv[1:])
     print(f"[AREF] adaptive referencing {'ON' if aopt['enabled'] else 'OFF'} ('w' = toggle): "
           f"re-baseline after release / residual flow / brightness change, never during contact")

@@ -2040,7 +2040,18 @@ def apply_depth_overrides(cfg, argv):
     """--depth-min=X (contact threshold of the depth map; lower = shallow touches are kept), --depth-open=N
     (morphological opening that removes small blobs; 0 = off) and --depth-gain=K (x the mm output) for this
     run only - the saved sensor_config.json is not changed (30 Nov: the flow clearly showed the touch but the
-    depth stayed ~0.09 mm)."""
+    depth stayed ~0.09 mm).
+    --texture: the depth map keeps as much of the flow's TEXTURE as possible - less input blur (denoise 5 -> 3),
+    less depth smoothing (sigma 2.5 -> 1.5, guided filter 6 -> 3), flow dead zone 0.5 -> 0.15 px, no flow EMA,
+    no frame averaging, no blob opening (the dual / triple mode also uses the full DIS flow refinement)."""
+    if any(a.lower() == "--texture" for a in argv):
+        for k, v in dict(denoise_ksize=3, sigma=1.5, guided_radius=3, flow_deadzone=0.15, flow_ema=0.0,
+                         flow_ema_release=0.0, temporal_avg=1, depth_open=0).items():
+            if hasattr(cfg, k):
+                setattr(cfg, k, v)
+        cfg.dis_grad_iters, cfg.dis_var_iters = 16, 5
+        print("[DEPTH] TEXTURE mode: denoise 3, sigma 1.5, guided 3, deadzone 0.15 px, no EMA / averaging / "
+              "opening, full DIS (grad 16, var 5)")
     for a in argv:
         al = a.lower()
         try:
@@ -2052,7 +2063,7 @@ def apply_depth_overrides(cfg, argv):
                 cfg.depth_mm_gain = float(al.split("=", 1)[1])
         except ValueError:
             print(f"[WARN] bad value: {a}")
-    if any(a.lower().startswith(("--depth-min=", "--depth-open=", "--depth-gain=")) for a in argv):
+    if any(a.lower().startswith(("--depth-min=", "--depth-open=", "--depth-gain=", "--texture")) for a in argv):
         print(f"[DEPTH] filter for this run: depth_min {cfg.depth_min:.3f}, depth_open {cfg.depth_open}, "
               f"mm gain x{getattr(cfg, 'depth_mm_gain', 1.0):.2f}")
 
