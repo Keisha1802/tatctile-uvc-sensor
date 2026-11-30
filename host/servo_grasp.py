@@ -869,6 +869,18 @@ def main():
         print("[DXL] U2D2 found and no ESP32 -> Dynamixel gripper (--dxl)")
     args = [a for a in args if a != "--dxl"]
     if use_dxl:
+        # DYNAMIXEL GRASP PRESET (30 Nov: "tighten faster, PID on, maximum grasp"). The PID itself is unchanged,
+        # only its settings: the XC330 fingers are softer than the old ones, so the squeeze needs more speed,
+        # gain and travel. Each one can still be given on the command line (it then wins).
+        DXL_PRESET = {"fast": "90", "speed": "20", "pre-speed": "10", "search": "12", "vmax": "20", "kp": "40",
+                      "ki": "4", "excursion": "25", "depth-ref": "0.6", "grip-load": "0.6", "load-stop": "0.9"}
+        for k_, v_ in DXL_PRESET.items():
+            if not any(a.startswith(f"--{k_}=") for a in args):
+                args.insert(args.index("--") if "--" in args else len(args), f"--{k_}={v_}")
+        if "--loadlimit" not in args and not any(a.startswith("--loadlimit=") for a in args):
+            args.insert(args.index("--") if "--" in args else len(args), "--no-loadlimit")
+        print("[DXL] grasp preset: " + " ".join(f"{k_}={opt(args, k_, '', str)}" for k_ in DXL_PRESET)
+              + " no-loadlimit (override any with --name=value)")
         import dxl_link
         POSES = dxl_link.sync_poses()
         LOGDIR = os.path.join(dxl_link.OUT_DIR, "grasp_logs")      # learned values of the OTHER hand do not apply
