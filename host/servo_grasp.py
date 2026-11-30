@@ -872,8 +872,12 @@ def main():
         # DYNAMIXEL GRASP PRESET (30 Nov: "tighten faster, PID on, maximum grasp"). The PID itself is unchanged,
         # only its settings: the XC330 fingers are softer than the old ones, so the squeeze needs more speed,
         # gain and travel. Each one can still be given on the command line (it then wins).
-        DXL_PRESET = {"load-share": "15", "fast": "90", "speed": "20", "pre-speed": "10", "search": "12", "vmax": "20", "kp": "40",
-                      "ki": "4", "excursion": "25", "depth-ref": "0.6", "grip-load": "0.6", "load-stop": "0.9"}
+        # 30 Nov 14:50: every grip type squeezes like the CIRCULAR grip (par-ratio 1: the lone finger of a
+        # parallel / 2F / push grip gets the same depth and load target as the others), and smoother: PID kp 40 ->
+        # 25, output limit 20 -> 12 deg/s, more derivative damping, gentler first touch
+        DXL_PRESET = {"par-ratio": "1.0", "load-share": "12", "fast": "90", "speed": "20", "pre-speed": "8",
+                      "search": "10", "vmax": "12", "kp": "25", "ki": "3", "kd": "0.6", "excursion": "25",
+                      "depth-ref": "0.6", "grip-load": "0.6", "load-stop": "0.9"}
         for k_, v_ in DXL_PRESET.items():
             if not any(a.startswith(f"--{k_}=") for a in args):
                 args.insert(args.index("--") if "--" in args else len(args), f"--{k_}={v_}")
