@@ -50,6 +50,8 @@ PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2): the so
 # gripper's servos are stiff (0.4-0.56 N*m per finger holding a bottle, 18 Nov); the XC330 with its factory gains
 # gave only a fraction of that ("a lot softer", 30 Nov). Higher P + a small I: the finger pushes up to its Goal
 # Current at a few degrees of error (the Goal Current still caps the force). None = leave the servo's own value.
-FLEX_P_GAIN = 1500
-FLEX_I_GAIN = 200
+FLEX_P_GAIN = 2500
+FLEX_I_GAIN = 800
 FLEX_D_GAIN = None
+GRASP_CURRENT_FLEX = 900         # finger current cap under the TACTILE controller (its own guards --grip-load /
+                                  # --load-stop limit the force; the GUI keeps its own 'Grip current' slider)

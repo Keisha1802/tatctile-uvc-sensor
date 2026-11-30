@@ -179,7 +179,7 @@ class DxlLink:
         self.nm_per_ma = opt("dxl-nm-per-ma", NM_PER_MA)
         self.rot_nm = opt("dxl-rot-nm", ROT_STALL_NM)
         self.flex, rot_home, gui = load_calib()
-        self.cur = int(opt("dxl-current", gui.get("grip_current", PROTO.GOAL_CURRENT_FLEX), int))
+        self.cur = int(opt("dxl-current", PROTO.GRASP_CURRENT_FLEX, int))
         self.p_gain = int(opt("dxl-p-gain", PROTO.FLEX_P_GAIN, int))
         self.i_gain = int(opt("dxl-i-gain", PROTO.FLEX_I_GAIN, int))
         self.zero = {f: self.flex[f][0] for f in FLEX}
@@ -275,7 +275,7 @@ class DxlLink:
                     lim, r_, _ = self.pk.read2ByteTxRx(self.port, i, ADDR_CUR_LIMIT)
                     gc = min(self.cur, lim) if r_ == COMM_SUCCESS and lim > 0 else self.cur
                     self._w(self.pk.write2ByteTxRx, i, ADDR_GOAL_CUR, gc)
-                    cap = f"current {gc}"
+                    cap = f"current {gc} (~{gc * self.nm_per_ma:.2f} N*m max)"
                 else:
                     lim, r_, _ = self.pk.read2ByteTxRx(self.port, i, ADDR_PWM_LIMIT)
                     pw = min(PROTO.GOAL_PWM_ROT, lim) if r_ == COMM_SUCCESS and lim > 0 else PROTO.GOAL_PWM_ROT
