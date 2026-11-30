@@ -245,12 +245,19 @@ class DxlLink:
     def _setup(self):
         with self.lock:
             for i in ORDER:
+                self._setup_one(i)
+            self.port.is_using = False
+
+    def _setup_one(self, i):
+        """mode, caps, gains, profile of one servo; then torque on holding where it is (lock held by the caller)"""
+        if True:
+            if True:
                 want = 5 if i in FLEX else 4
                 mode, res, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_MODE)
                 pos, res2, _ = self.pk.read4ByteTxRx(self.port, i, 132)
                 if res != COMM_SUCCESS or res2 != COMM_SUCCESS:
                     print(f"[DXL] ID {i}: no answer")
-                    continue
+                    return False
                 dm, res3, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_DRIVE_MODE)
                 need_dm = res3 == COMM_SUCCESS and bool(dm & 0x04)   # velocity-based profile, like the GUI
                 if mode != want or need_dm:                  # one servo at a time: the others keep holding
@@ -270,7 +277,9 @@ class DxlLink:
                             gs.append(f"{nm_} {old_}->{int(v_)}")
                         elif r_ == COMM_SUCCESS:
                             gs.append(f"{nm_} {old_}")
-                    print(f"[DXL] ID {i}: position gains " + ", ".join(gs))
+                    if not getattr(self, "_gains_shown", set()) >= {i}:
+                        print(f"[DXL] ID {i}: position gains " + ", ".join(gs))
+                        self._gains_shown = getattr(self, "_gains_shown", set()) | {i}
                 if want == 5:
                     lim, r_, _ = self.pk.read2ByteTxRx(self.port, i, ADDR_CUR_LIMIT)
                     gc = min(self.cur, lim) if r_ == COMM_SUCCESS and lim > 0 else self.cur
@@ -286,7 +295,31 @@ class DxlLink:
                 self._w(self.pk.write4ByteTxRx, i, ADDR_GOAL_POS, pos & 0xFFFFFFFF)   # hold where it is
                 self._w(self.pk.write1ByteTxRx, i, ADDR_TORQUE, 1)
                 print(f"[DXL] ID {i} ({'flex' if i in FLEX else 'rot'}): mode {want}, cap {cap}, holds at {s32(pos)}")
-            self.port.is_using = False
+                return True
+
+    def check_hw(self):
+        """OVERLOAD / hardware error (addr 70): the servo switched its torque OFF - the finger went limp and the
+        object dropped (30 Nov, ID 6 under a long squeeze). Reboot it, set it up again, hold where it is."""
+        with self.lock:
+            if self.dead_until:
+                return
+            try:
+                for i in ORDER:
+                    err, res, _ = self.pk.read1ByteTxRx(self.port, i, 70)
+                    if res != COMM_SUCCESS or not err:
+                        continue
+                    why = ", ".join(n for b, n in ((0, "voltage"), (2, "overheat"), (3, "encoder"), (4, "shock"),
+                                                   (5, "OVERLOAD")) if err >> b & 1) or str(err)
+                    print(f"[DXL] !! ID {i}: hardware error {err} ({why}) -> torque was off; rebooting it", flush=True)
+                    self.pk.reboot(self.port, i)
+                    time.sleep(0.6)
+                    self.turn.pop(i, None)                   # reboot restarts the multi-turn count
+                    self._setup_one(i)
+                    self.n_hw = getattr(self, "n_hw", 0) + 1
+            except Exception as e:
+                self._lost(e)
+            finally:
+                self.port.is_using = False
 
     # ---- the servo_fw.Link interface
     def read_fb(self):
@@ -323,8 +356,12 @@ class DxlLink:
     def lines(self, secs):
         """ESP32-style feedback lines, ~every 20-40 ms (57600 baud)"""
         t_end = time.monotonic() + secs
+        t_hw = time.monotonic()
         while time.monotonic() < t_end:
             t0 = time.monotonic()
+            if t0 - t_hw > 1.0:                              # hardware error check once a second
+                t_hw = t0
+                self.check_hw()
             f = self.read_fb()
             if f is not None:
                 yield ",".join("ERR,ERR" if x is None else f"{x['pos']:.4f},{x['load']:.3f},{x['vel']:.3f}" for x in f)

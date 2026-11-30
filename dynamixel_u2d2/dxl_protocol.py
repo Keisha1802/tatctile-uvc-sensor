@@ -51,7 +51,8 @@ PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2): the so
 # gave only a fraction of that ("a lot softer", 30 Nov). Higher P + a small I: the finger pushes up to its Goal
 # Current at a few degrees of error (the Goal Current still caps the force). None = leave the servo's own value.
 FLEX_P_GAIN = 2500
-FLEX_I_GAIN = 800
+FLEX_I_GAIN = 300
 FLEX_D_GAIN = None
-GRASP_CURRENT_FLEX = 900         # finger current cap under the TACTILE controller (its own guards --grip-load /
-                                  # --load-stop limit the force; the GUI keeps its own 'Grip current' slider)
+GRASP_CURRENT_FLEX = 650         # finger current cap under the TACTILE controller (its own guards --grip-load /
+                                  # --load-stop limit the force; the GUI keeps its own 'Grip current' slider). 900 + I 800 held
+                                  # a stalled finger at high current until it tripped OVERLOAD (30 Nov)
