@@ -1525,6 +1525,8 @@ def main():
         if modal or mounted or rf_hold or grip_ff:
             Lmax = max(abs(g["load"]) for g in free)             # load feed-forward on the common grip
             Lcap = mt_load if mounted else grip_load
+            if grip_ff and not (modal or mounted or rf_hold):
+                Lcap = 0.9 * grip_load                   # stop BELOW the guard: load noise no longer trips it
             L0 = load_ff * Lcap
             st["load_capped"] = Lmax >= 0.95 * Lcap
             if Lmax > L0 and st["c_v"] > 0:
