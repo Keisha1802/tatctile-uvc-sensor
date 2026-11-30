@@ -182,7 +182,15 @@ class DxlLink:
         self.dead_until = 0.0
         self.n_lost = 0
         self.pk = PacketHandler(2.0)
-        self._open()
+        for k in range(10):                              # the U2D2 may be re-connecting on USB right now
+            try:
+                self._open()
+                break
+            except OSError:
+                if k == 9:
+                    raise
+                print(f"[DXL] {self.port_name} not ready - retry {k + 1}/9 in 1 s", flush=True)
+                time.sleep(1.0)
         self._setup()
 
     # ---- port
