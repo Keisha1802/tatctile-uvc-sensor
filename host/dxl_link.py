@@ -158,6 +158,8 @@ def sync_poses():
         if nm != "normal":                              # open: the circular grip's fingers; pads: this grip's
             c = {**{f: (c[f] if abs(c[f] - home_o[f]) > 60 else home_c[f]) for f in FLEX}, **{r: o[r] for r in ROT}}
             o = {**{f: home_o[f] for f in FLEX}, **{r: o[r] for r in ROT}}
+        sx = PROTO.CLOSE_EXTRA_TICKS                     # forced extra closing, in the finger's closing direction
+        c = {**c, **{f: c[f] + sx * (1 if flex[f][1] >= flex[f][0] else -1) for f in FLEX}}
         sets_rel[nm] = (a, b, o, c)
     far = {f: max([flex[f][1] - flex[f][0]] + [sr[3][f] for sr in sets_rel.values()],
                   key=lambda t: t * (1 if flex[f][1] >= flex[f][0] else -1)) for f in FLEX}
