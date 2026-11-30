@@ -184,6 +184,7 @@ class DxlLink:
         self.i_gain = int(opt("dxl-i-gain", PROTO.FLEX_I_GAIN, int))
         self.zero = {f: self.flex[f][0] for f in FLEX}
         self.zero.update({r: rot_home[r] for r in ROT})
+        self.t_temp = {}
         self.turn = {}                                   # encoder frame: whole turns found at the first read
         self.lock = threading.Lock()
         self.dead_until = 0.0
@@ -260,13 +261,19 @@ class DxlLink:
                     return False
                 dm, res3, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_DRIVE_MODE)
                 need_dm = res3 == COMM_SUCCESS and bool(dm & 0x04)   # velocity-based profile, like the GUI
-                if mode != want or need_dm:                  # one servo at a time: the others keep holding
+                sd, res4, _ = self.pk.read1ByteTxRx(self.port, i, PROTO.ADDR_SHUTDOWN)
+                need_sd = i in FLEX and res4 == COMM_SUCCESS and bool(sd & PROTO.FLEX_SHUTDOWN_CLEAR)
+                if mode != want or need_dm or need_sd:       # one servo at a time: the others keep holding
                     self._w(self.pk.write1ByteTxRx, i, ADDR_TORQUE, 0)
                     if mode != want and not self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, want) and want == 5:
                         want = 4
                         self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, 4)
                     if need_dm and self._w(self.pk.write1ByteTxRx, i, ADDR_DRIVE_MODE, dm & ~0x04):
                         print(f"[DXL] ID {i}: profile back to velocity-based (same as the gripper GUI)")
+                    if need_sd and self._w(self.pk.write1ByteTxRx, i, PROTO.ADDR_SHUTDOWN,
+                                           sd & ~PROTO.FLEX_SHUTDOWN_CLEAR):
+                        print(f"[DXL] ID {i}: overload no longer switches the torque off (Shutdown {sd} -> "
+                              f"{sd & ~PROTO.FLEX_SHUTDOWN_CLEAR}; overheat still does, stored in the servo)")
                 if i in FLEX:                                # finger stiffness (RAM: set at every start)
                     gs = []
                     for nm_, ad_, v_ in (("P", PROTO.ADDR_POS_P_GAIN, self.p_gain), ("I", PROTO.ADDR_POS_I_GAIN, self.i_gain),
@@ -304,6 +311,12 @@ class DxlLink:
             if self.dead_until:
                 return
             try:
+                for i in FLEX:                               # temperature of the fingers (they squeeze for long)
+                    tc, res, _ = self.pk.read1ByteTxRx(self.port, i, PROTO.ADDR_PRESENT_TEMPERATURE)
+                    if res == COMM_SUCCESS and tc >= PROTO.TEMP_WARN and time.monotonic() - self.t_temp.get(i, 0) > 10:
+                        self.t_temp[i] = time.monotonic()
+                        print(f"[DXL] !! ID {i}: {tc} deg C - hot from squeezing; open the hand for a while "
+                              f"(it switches off by itself at its temperature limit)", flush=True)
                 for i in ORDER:
                     err, res, _ = self.pk.read1ByteTxRx(self.port, i, 70)
                     if res != COMM_SUCCESS or not err:

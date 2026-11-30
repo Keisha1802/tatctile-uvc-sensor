@@ -51,8 +51,18 @@ PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2): the so
 # gave only a fraction of that ("a lot softer", 30 Nov). Higher P + a small I: the finger pushes up to its Goal
 # Current at a few degrees of error (the Goal Current still caps the force). None = leave the servo's own value.
 FLEX_P_GAIN = 2500
-FLEX_I_GAIN = 300
+FLEX_I_GAIN = 0
 FLEX_D_GAIN = None
 GRASP_CURRENT_FLEX = 650         # finger current cap under the TACTILE controller (its own guards --grip-load /
                                   # --load-stop limit the force; the GUI keeps its own 'Grip current' slider). 900 + I 800 held
                                   # a stalled finger at high current until it tripped OVERLOAD (30 Nov)
+
+# OVERLOAD SHUTDOWN (30 Nov: ID 5 / ID 6 tripped 'overload' while squeezing a bottle at ~0.5 N*m -> torque off ->
+# the finger went limp and the bottle slipped). The XC330 is a small servo: holding the old gripper's grip force
+# for many seconds counts as overload. Shutdown (addr 63, EEPROM) bit 5 = overload -> torque off. It is cleared on
+# the FINGER servos only; overheat (bit 2), electrical shock (bit 4) etc. still switch the torque off, the current
+# stays capped (mode 5 Goal Current) and the temperature is watched (warning at TEMP_WARN deg C).
+ADDR_SHUTDOWN = 63
+ADDR_PRESENT_TEMPERATURE = 146
+FLEX_SHUTDOWN_CLEAR = 0x20        # bits removed from the finger servos' Shutdown register
+TEMP_WARN = 65
