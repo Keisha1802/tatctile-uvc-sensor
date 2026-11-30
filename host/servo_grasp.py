@@ -875,7 +875,7 @@ def main():
         # 30 Nov 14:50: every grip type squeezes like the CIRCULAR grip (par-ratio 1: the lone finger of a
         # parallel / 2F / push grip gets the same depth and load target as the others), and smoother: PID kp 40 ->
         # 25, output limit 20 -> 12 deg/s, more derivative damping, gentler first touch
-        DXL_PRESET = {"par-ratio": "1.0", "load-share": "12", "fast": "90", "speed": "20", "pre-speed": "8",
+        DXL_PRESET = {"balance": "pressure", "par-ratio": "1.0", "load-share": "12", "fast": "90", "speed": "20", "pre-speed": "8",
                       "search": "10", "vmax": "12", "kp": "25", "ki": "3", "kd": "0.6", "excursion": "25",
                       "depth-ref": "0.6", "grip-load": "0.6", "load-stop": "0.9"}
         for k_, v_ in DXL_PRESET.items():
@@ -1112,6 +1112,14 @@ def main():
     release_deg = opt(args, "release-deg", 5.0)          # deg: all fingers open this much on a hard load stop
     # BASE (the joints that are not fingers, e.g. ID4-6) realigns the hand so the fingers press evenly
     use_base = "--no-base" not in args
+    # PRESSURE BALANCING (--balance=pressure; default angle = as before): the touching fingers are evened out by
+    # their PRESSURE only (depth balance + --load-share), in every grip type. No angle centring (equal closing
+    # angles mean "centred" only for the circular grip; in parallel / 2F / push grips it fought the pressure
+    # balance -> unstable, 30 Nov), no base re-turning in the paired grips, and HOLD comes once the pads press
+    # evenly (depth within --bal-tol-depth mm and load within --bal-tol-load N*m) instead of at equal angles.
+    pressure_bal = opt(args, "balance", "angle", str) == "pressure"
+    bal_tol_d = opt(args, "bal-tol-depth", 0.08)
+    bal_tol_l = opt(args, "bal-tol-load", 0.10)
     base_probe_max = opt(args, "base-probe-max", 1.6)    # deg: largest probe (grown when a probe shows nothing)
     base_probe = opt(args, "base-probe", 0.8)            # deg: probe step per base joint (identification);
                                                          # halved automatically if a probe disturbs the grasp
@@ -1578,6 +1586,9 @@ def main():
         softer. The set of fingers it centres adapts to which ones touch."""
         for g in fingers:
             g["ctr"], g["ctr_e"], g["ctr_last"] = 0.0, 0.0, 0.0
+        if pressure_bal:
+            st["ctr_ok"], st["ctr_act"] = True, False
+            return                                       # --balance=pressure: no angle centring at all
         if (st.get("opt") or {}).get("phase") in ("search", "settle") or st.get("rg"):
             return                                       # optimal-grip search / a re-grasp: nothing else moves the object
         key = tuple(sorted(g["id"] for g in touch))
@@ -2679,6 +2690,15 @@ def main():
         sp_r = (max(rot) - min(rot)) if rot else 0.0
         st["sym"] = (sp_f, sp_r)
         ok = all_touch and not searching and sp_f <= stop_spread and sp_r <= stop_spread_rot
+        if pressure_bal:                                 # even PRESSURE, not equal angles
+            pr_ = [g for g in fingers if g["phase"] == "squeeze" and g["contact"]]
+            if len(pr_) >= 2:
+                dsp = max(g["d_hat"] for g in pr_) - min(g["d_hat"] for g in pr_)
+                lsp = max(abs(g["load"]) for g in pr_) - min(abs(g["load"]) for g in pr_)
+                st["pbal"] = (dsp, lsp)
+                ok = all_touch and not searching and dsp <= bal_tol_d and lsp <= bal_tol_l
+            else:
+                ok = False
         if rf_hold:
             # SECURE -> HOLD: every pad touches and the light common squeeze is reached (or the load cap /
             # a load-limited finger stops it), for 0.5 s; the refinement then runs inside HOLD
@@ -3079,8 +3099,8 @@ def main():
                       * fingers NOT touching yet: depth -> --depth-ref (they pull the object to them)
                       J is refined online (Broyden) from every base move, so a missing finger whose
                       sensor starts to feel the object immediately pulls harder."""
-        if not use_base or not base_ids:
-            return
+        if not use_base or not base_ids or (pressure_bal and st.get("par")):
+            return                                       # paired grips under pressure balancing: pads stay put
         loads = {b: abs(st["servo"][b][1]) for b in base_ids}
         if st["mode"] == "OPEN" or any(l > base_load for l in loads.values()):
             if any(l > base_load for l in loads.values()) and now - B["t_note"] > 2.0:
