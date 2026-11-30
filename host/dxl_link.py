@@ -160,7 +160,9 @@ def sync_poses():
         p["open"] = [deg(i, o[i]) for i in ORDER]
         p["closed"] = [deg(i, c[i]) for i in ORDER]
         p["limit"] = lim_c + p["closed"][3:]            # fingers: calibrated CLOSE; rotation: as the grip
-        p["limit_open"] = [0.0, 0.0, 0.0] + p["open"][3:]
+        # max open 1.5 deg beyond the open pose (the controller stays 1 deg inside it): with max open = the open
+        # pose the grip-type change waited forever for 'fingers fully open' (target 1 deg short of it)
+        p["limit_open"] = [round(max(v, 0.0) + 1.5, 2) for v in p["open"][:3]] + p["open"][3:]
         p["_source"] = f"dynamixel_u2d2 calib.json + poses.json ('{a}' / '{b}'), {time.strftime('%Y-%m-%d %H:%M')}"
         tmp = path + ".tmp"
         with open(tmp, "w") as fh:
