@@ -940,15 +940,17 @@ def main():
         args, sensor_args = args[:i], args[i + 1:]
     sensor_mode = opt(args, "sensor", None, str)       # triple | dual | usb | none
     if use_dxl:                                          # Dynamixel gripper: lower depth filter (30 Nov: the flow showed
-        for k_, v_ in (("depth-min", "0.02"), ("depth-open", "0"), ("udp-grid", "48")):   # the touch, the depth
+        # DEPTH ONLY (30 Nov 16:59): lower threshold + much less DEPTH smoothing, so the fine texture the flow sees
+        # stays in the depth map; the FLOW filters (dead zone, EMA, averaging) stay as they are -> calm control
+        for k_, v_ in (("depth-min", "0.01"), ("depth-open", "0"), ("depth-sigma", "1.0"), ("depth-guided", "2"),
+                       ("udp-grid", "48")):                                                # the touch, the depth
             if not any(a.lower().startswith(f"--{k_}=") for a in sensor_args):          # stayed ~0.09 mm)
                 sensor_args.append(f"--{k_}={v_}")
         # TEXTURE mode is NOT on by default any more (30 Nov 16:34: the unfiltered depth made the finger control
         # erratic - the PID squeezes on that signal). Turn it on for a look at the texture: -- --texture
         if "--no-texture" in sensor_args:
             sensor_args.remove("--no-texture")
-        if "detail" not in sensor_args and "--texture" not in sensor_args:
-            sensor_args.append("detail")                 # texture detail PANEL only (display, no effect on control)
+
         print("[DXL] sensor: " + " ".join(a for a in sensor_args if a.startswith(("--depth-", "--texture", "--udp-grid")))
               + "  (change after '--', e.g. -- --depth-min=0.03 --depth-gain=1.5)")
     notes = []

@@ -2061,11 +2061,15 @@ def apply_depth_overrides(cfg, argv):
                 cfg.depth_open = int(float(al.split("=", 1)[1]))
             elif al.startswith("--depth-gain="):
                 cfg.depth_mm_gain = float(al.split("=", 1)[1])
+            elif al.startswith("--depth-sigma="):          # depth smoothing (Gaussian), default 2.5
+                cfg.sigma = float(al.split("=", 1)[1])
+            elif al.startswith("--depth-guided="):         # depth smoothing (guided filter radius), default 6
+                cfg.guided_radius = int(float(al.split("=", 1)[1]))
         except ValueError:
             print(f"[WARN] bad value: {a}")
-    if any(a.lower().startswith(("--depth-min=", "--depth-open=", "--depth-gain=", "--texture")) for a in argv):
-        print(f"[DEPTH] filter for this run: depth_min {cfg.depth_min:.3f}, depth_open {cfg.depth_open}, "
-              f"mm gain x{getattr(cfg, 'depth_mm_gain', 1.0):.2f}")
+    if any(a.lower().startswith(("--depth-", "--texture")) for a in argv):
+        print(f"[DEPTH] for this run: threshold depth_min {cfg.depth_min:.3f}, opening {cfg.depth_open}, smoothing "
+              f"sigma {cfg.sigma:g} / guided {cfg.guided_radius}, mm gain x{getattr(cfg, 'depth_mm_gain', 1.0):.2f}")
 
 
 def set_tracking(cfg, mode):
