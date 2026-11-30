@@ -351,6 +351,11 @@ def setup_motor(dxl_id):
                   ADDR_TORQUE_ENABLE, 0, "torque off")
     checked_write(packetHandler.write1ByteTxRx, dxl_id,
                   ADDR_OPERATING_MODE, OP_MODE_CURRENT_POSITION, "op mode")
+    # the tactile controller (host/dxl_link.py) switches the servos to the TIME-based profile (Drive Mode bit 2,
+    # stored in EEPROM). This GUI's profile values are VELOCITY-based -> switch it back, or 50 = 50 ms = a dash
+    dm, res_, _ = packetHandler.read1ByteTxRx(portHandler, dxl_id, 10)
+    if res_ == COMM_SUCCESS and dm & 0x04:
+        checked_write(packetHandler.write1ByteTxRx, dxl_id, 10, dm & ~0x04, "drive mode")
 
     # Clamp goal current to the servo's Current Limit; values above it are
     # rejected by the servo and the cap silently never applies.

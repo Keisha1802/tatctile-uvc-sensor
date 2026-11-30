@@ -53,7 +53,12 @@ ADDR_FB, LEN_FB = 126, 10                        # 126 current|load (2), 128 vel
 NM_PER_MA = 0.92 / 800.0
 ROT_STALL_NM = 1.9
 GOAL_PWM_ROT = 600
-PROFILE_VEL = 200                                # 0.229 rpm units: ~275 deg/s, the controller ramps itself
+# SMOOTH MOTION: the controller sends a new (ramped) target every 50 ms. In the default velocity-based profile
+# the servo dashed to each step and stopped -> jerky (30 Nov). TIME-BASED profile (Drive Mode bit 2): every new
+# goal is reached in PROFILE_MS with PROFILE_ACC_MS ramps -> the 50 ms steps blend into one smooth motion.
+ADDR_DRIVE_MODE = 10                             # EEPROM (torque off to change; stored, done once per servo)
+PROFILE_MS = 90                                  # > the 50 ms command period: no stop between two steps
+PROFILE_ACC_MS = 30
 
 
 def s16(v):
@@ -175,6 +180,8 @@ class DxlLink:
         self.rot_nm = opt("dxl-rot-nm", ROT_STALL_NM)
         self.flex, rot_home, gui = load_calib()
         self.cur = int(opt("dxl-current", gui.get("grip_current", 350), int))
+        self.prof_ms = int(opt("dxl-profile-ms", PROFILE_MS, int))
+        self.prof_acc = min(self.prof_ms // 2, int(opt("dxl-profile-acc-ms", PROFILE_ACC_MS, int)))
         self.zero = {f: self.flex[f][0] for f in FLEX}
         self.zero.update({r: rot_home[r] for r in ROT})
         self.turn = {}                                   # encoder frame: whole turns found at the first read
@@ -244,11 +251,15 @@ class DxlLink:
                 if res != COMM_SUCCESS or res2 != COMM_SUCCESS:
                     print(f"[DXL] ID {i}: no answer")
                     continue
-                if mode != want:
+                dm, res3, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_DRIVE_MODE)
+                need_dm = res3 == COMM_SUCCESS and not dm & 0x04
+                if mode != want or need_dm:                  # one servo at a time: the others keep holding
                     self._w(self.pk.write1ByteTxRx, i, ADDR_TORQUE, 0)
-                    if not self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, want) and want == 5:
+                    if mode != want and not self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, want) and want == 5:
                         want = 4
                         self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, 4)
+                    if need_dm and self._w(self.pk.write1ByteTxRx, i, ADDR_DRIVE_MODE, dm | 0x04):
+                        print(f"[DXL] ID {i}: time-based profile on (stored in the servo)")
                 if want == 5:
                     lim, r_, _ = self.pk.read2ByteTxRx(self.port, i, ADDR_CUR_LIMIT)
                     gc = min(self.cur, lim) if r_ == COMM_SUCCESS and lim > 0 else self.cur
@@ -259,8 +270,8 @@ class DxlLink:
                     pw = min(GOAL_PWM_ROT, lim) if r_ == COMM_SUCCESS and lim > 0 else GOAL_PWM_ROT
                     self._w(self.pk.write2ByteTxRx, i, ADDR_GOAL_PWM, pw)
                     cap = f"PWM {pw}"
-                self._w(self.pk.write4ByteTxRx, i, ADDR_ACC, 0)
-                self._w(self.pk.write4ByteTxRx, i, ADDR_VEL, PROFILE_VEL)
+                self._w(self.pk.write4ByteTxRx, i, ADDR_ACC, self.prof_acc)     # time-based: milliseconds
+                self._w(self.pk.write4ByteTxRx, i, ADDR_VEL, self.prof_ms)
                 self._w(self.pk.write4ByteTxRx, i, ADDR_GOAL_POS, pos & 0xFFFFFFFF)   # hold where it is
                 self._w(self.pk.write1ByteTxRx, i, ADDR_TORQUE, 1)
                 print(f"[DXL] ID {i} ({'flex' if i in FLEX else 'rot'}): mode {want}, cap {cap}, holds at {s32(pos)}")
@@ -306,7 +317,7 @@ class DxlLink:
             f = self.read_fb()
             if f is not None:
                 yield ",".join("ERR,ERR" if x is None else f"{x['pos']:.4f},{x['load']:.3f},{x['vel']:.3f}" for x in f)
-            time.sleep(max(0.0, 0.02 - (time.monotonic() - t0)))
+            time.sleep(max(0.004, 0.02 - (time.monotonic() - t0)))   # a gap for send(): commands go out at once
 
     def latest(self, secs=0.5):
         import servo_fw as fw
