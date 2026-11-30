@@ -356,9 +356,9 @@ def setup_motor(dxl_id):
     # stored in EEPROM). This GUI's profile values are VELOCITY-based -> switch it back, or 50 = 50 ms = a dash
     if dxl_id in FLEX_IDS:                    # same as the tactile controller: overload does not drop the finger
         sd, res_, _ = packetHandler.read1ByteTxRx(portHandler, dxl_id, PROTO.ADDR_SHUTDOWN)
-        if res_ == COMM_SUCCESS and sd & PROTO.FLEX_SHUTDOWN_CLEAR:
-            checked_write(packetHandler.write1ByteTxRx, dxl_id, PROTO.ADDR_SHUTDOWN,
-                          sd & ~PROTO.FLEX_SHUTDOWN_CLEAR, "shutdown")
+        want_sd = PROTO.FLEX_SHUTDOWN_RESTORE & ~PROTO.FLEX_SHUTDOWN_CLEAR
+        if res_ == COMM_SUCCESS and sd != want_sd:
+            checked_write(packetHandler.write1ByteTxRx, dxl_id, PROTO.ADDR_SHUTDOWN, want_sd, "shutdown")
     dm, res_, _ = packetHandler.read1ByteTxRx(portHandler, dxl_id, 10)
     if res_ == COMM_SUCCESS and dm & 0x04:
         checked_write(packetHandler.write1ByteTxRx, dxl_id, 10, dm & ~0x04, "drive mode")

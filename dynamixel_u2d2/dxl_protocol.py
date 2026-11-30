@@ -53,7 +53,7 @@ PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2): the so
 FLEX_P_GAIN = 2500
 FLEX_I_GAIN = 300
 FLEX_D_GAIN = None
-GRASP_CURRENT_FLEX = 700         # finger current cap under the TACTILE controller (its own guards --grip-load /
+GRASP_CURRENT_FLEX = 600         # finger current cap under the TACTILE controller (its own guards --grip-load /
                                   # --load-stop limit the force; the GUI keeps its own 'Grip current' slider). 900 + I 800 held
                                   # a stalled finger at high current until it tripped OVERLOAD (30 Nov)
 
@@ -64,8 +64,11 @@ GRASP_CURRENT_FLEX = 700         # finger current cap under the TACTILE controll
 # stays capped (mode 5 Goal Current) and the temperature is watched (warning at TEMP_WARN deg C).
 ADDR_SHUTDOWN = 63
 ADDR_PRESENT_TEMPERATURE = 146
-FLEX_SHUTDOWN_CLEAR = 0x20        # bits removed from the finger servos' Shutdown register
+FLEX_SHUTDOWN_CLEAR = 0x00        # bits removed from the finger servos' Shutdown register
 TEMP_WARN = 65
 VOLT_WARN = 11.0                  # V: below this the servo supply sags under the grip (warning)
 CLOSE_EXTRA_TICKS = 100           # tactile controller: every grip closes the fingers this many encoder ticks
                                   # (~8.8 deg) PAST its saved close pose and the max close moves with it (30 Nov)
+# 30 Nov 17:20: ID 5 trips 'electrical shock' as soon as it drives its motor (servo or its power line damaged).
+# PROTECTION BACK ON for all fingers: overload switches the torque off again (factory Shutdown 52), current 600.
+FLEX_SHUTDOWN_RESTORE = 52

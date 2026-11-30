@@ -285,7 +285,7 @@ class DxlLink:
                 dm, res3, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_DRIVE_MODE)
                 need_dm = res3 == COMM_SUCCESS and bool(dm & 0x04)   # velocity-based profile, like the GUI
                 sd, res4, _ = self.pk.read1ByteTxRx(self.port, i, PROTO.ADDR_SHUTDOWN)
-                need_sd = i in FLEX and res4 == COMM_SUCCESS and bool(sd & PROTO.FLEX_SHUTDOWN_CLEAR)
+                need_sd = i in FLEX and res4 == COMM_SUCCESS and sd != (PROTO.FLEX_SHUTDOWN_RESTORE & ~PROTO.FLEX_SHUTDOWN_CLEAR)
                 if mode != want or need_dm or need_sd:       # one servo at a time: the others keep holding
                     self._w(self.pk.write1ByteTxRx, i, ADDR_TORQUE, 0)
                     if mode != want and not self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, want) and want == 5:
@@ -293,10 +293,10 @@ class DxlLink:
                         self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, 4)
                     if need_dm and self._w(self.pk.write1ByteTxRx, i, ADDR_DRIVE_MODE, dm & ~0x04):
                         print(f"[DXL] ID {i}: profile back to velocity-based (same as the gripper GUI)")
-                    if need_sd and self._w(self.pk.write1ByteTxRx, i, PROTO.ADDR_SHUTDOWN,
-                                           sd & ~PROTO.FLEX_SHUTDOWN_CLEAR):
-                        print(f"[DXL] ID {i}: overload no longer switches the torque off (Shutdown {sd} -> "
-                              f"{sd & ~PROTO.FLEX_SHUTDOWN_CLEAR}; overheat still does, stored in the servo)")
+                    new_sd = PROTO.FLEX_SHUTDOWN_RESTORE & ~PROTO.FLEX_SHUTDOWN_CLEAR
+                    if need_sd and self._w(self.pk.write1ByteTxRx, i, PROTO.ADDR_SHUTDOWN, new_sd):
+                        print(f"[DXL] ID {i}: protection Shutdown {sd} -> {new_sd} (overload switches the torque off "
+                              f"again; stored in the servo)")
                 if i in FLEX:                                # finger stiffness (RAM: set at every start)
                     gs = []
                     for nm_, ad_, v_ in (("P", PROTO.ADDR_POS_P_GAIN, self.p_gain), ("I", PROTO.ADDR_POS_I_GAIN, self.i_gain),
