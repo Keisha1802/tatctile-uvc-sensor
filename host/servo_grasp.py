@@ -3972,8 +3972,14 @@ def main():
                                 note(f"[WARN] ID {fg['id']} presses with {abs(fg['load']):.2f} Nm but its sensor feels "
                                      f"nothing: the object touches the finger OFF the gel pad")
                             # never command more than 3 deg ahead of the actual position in the closing direction
-                            if fg["contact"] or fg.get("pre") or fg["u"] >= fg.get("u_pg", 0.0):
-                                fg["u"] = min(fg["u"], u_now + 3.0 * rate)       # near the object: <= 3 deg ahead
+                            if fg["contact"] or fg.get("pre"):
+                                fg["u"] = min(fg["u"], u_now + 3.0 * rate)       # on the object: <= 3 deg ahead
+                            elif fg["u"] >= fg.get("u_pg", 0.0):
+                                # past the pre-grasp angle, nothing felt yet: as far ahead as the speed needs
+                                # (a fixed 3 deg let the servo crawl at ~9 deg/s with --speed=150, 30 Nov:
+                                # the finger with a learned angle was always the late one)
+                                ahead = max(3.0, min(15.0, abs(fg.get("vd", 0.0)) * lag_time))
+                                fg["u"] = min(fg["u"], u_now + ahead * rate)
                             else:
                                 fg["u"] = min(fg["u"], u_now + 12.0 * rate)      # free space: smooth_v slows first
                     if st["mode"] == "GRASP":
