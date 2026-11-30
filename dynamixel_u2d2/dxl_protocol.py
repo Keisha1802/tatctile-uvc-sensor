@@ -22,6 +22,9 @@ ADDR_PWM_LIMIT = 36               # EEPROM, 2 bytes, 0..885
 ADDR_CURRENT_LIMIT = 38           # EEPROM, 2 bytes
 ADDR_TORQUE_ENABLE = 64
 ADDR_HW_ERROR_STATUS = 70
+ADDR_POS_D_GAIN = 80              # 2 bytes, RAM
+ADDR_POS_I_GAIN = 82              # 2 bytes, RAM
+ADDR_POS_P_GAIN = 84              # 2 bytes, RAM
 ADDR_GOAL_PWM = 100               # 2 bytes: force cap in position modes 3 / 4
 ADDR_GOAL_CURRENT = 102           # 2 bytes
 ADDR_PROFILE_ACCELERATION = 108
@@ -41,3 +44,12 @@ GOAL_PWM_ROT = 600                # ~68 % of full PWM for the rotation servos
 PROFILE_VELOCITY = 50             # velocity-based profile: 0.229 rpm units (~69 deg/s top speed) - the gripper
                                   # GUI's original value; the tactile controller's defaults (fast 45 deg/s) fit in it
 PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2): the soft ramp that makes the motion smooth
+
+# FINGER STIFFNESS (flex servos, position PID in the servo). The tactile controller keeps the target at most 3 deg
+# ahead of a finger that touches; the force on the object is then the servo's stiffness x that error. The old
+# gripper's servos are stiff (0.4-0.56 N*m per finger holding a bottle, 18 Nov); the XC330 with its factory gains
+# gave only a fraction of that ("a lot softer", 30 Nov). Higher P + a small I: the finger pushes up to its Goal
+# Current at a few degrees of error (the Goal Current still caps the force). None = leave the servo's own value.
+FLEX_P_GAIN = 1500
+FLEX_I_GAIN = 200
+FLEX_D_GAIN = None

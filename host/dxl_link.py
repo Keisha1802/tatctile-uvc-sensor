@@ -180,6 +180,8 @@ class DxlLink:
         self.rot_nm = opt("dxl-rot-nm", ROT_STALL_NM)
         self.flex, rot_home, gui = load_calib()
         self.cur = int(opt("dxl-current", gui.get("grip_current", PROTO.GOAL_CURRENT_FLEX), int))
+        self.p_gain = int(opt("dxl-p-gain", PROTO.FLEX_P_GAIN, int))
+        self.i_gain = int(opt("dxl-i-gain", PROTO.FLEX_I_GAIN, int))
         self.zero = {f: self.flex[f][0] for f in FLEX}
         self.zero.update({r: rot_home[r] for r in ROT})
         self.turn = {}                                   # encoder frame: whole turns found at the first read
@@ -258,6 +260,17 @@ class DxlLink:
                         self._w(self.pk.write1ByteTxRx, i, ADDR_MODE, 4)
                     if need_dm and self._w(self.pk.write1ByteTxRx, i, ADDR_DRIVE_MODE, dm & ~0x04):
                         print(f"[DXL] ID {i}: profile back to velocity-based (same as the gripper GUI)")
+                if i in FLEX:                                # finger stiffness (RAM: set at every start)
+                    gs = []
+                    for nm_, ad_, v_ in (("P", PROTO.ADDR_POS_P_GAIN, self.p_gain), ("I", PROTO.ADDR_POS_I_GAIN, self.i_gain),
+                                         ("D", PROTO.ADDR_POS_D_GAIN, PROTO.FLEX_D_GAIN)):
+                        old_, r_, _ = self.pk.read2ByteTxRx(self.port, i, ad_)
+                        if v_ is not None and r_ == COMM_SUCCESS and old_ != v_:
+                            self._w(self.pk.write2ByteTxRx, i, ad_, int(v_))
+                            gs.append(f"{nm_} {old_}->{int(v_)}")
+                        elif r_ == COMM_SUCCESS:
+                            gs.append(f"{nm_} {old_}")
+                    print(f"[DXL] ID {i}: position gains " + ", ".join(gs))
                 if want == 5:
                     lim, r_, _ = self.pk.read2ByteTxRx(self.port, i, ADDR_CUR_LIMIT)
                     gc = min(self.cur, lim) if r_ == COMM_SUCCESS and lim > 0 else self.cur

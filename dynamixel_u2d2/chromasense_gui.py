@@ -387,6 +387,12 @@ def setup_motor(dxl_id):
                   "profile accel")
     checked_write(packetHandler.write4ByteTxRx, dxl_id,
                   ADDR_PROFILE_VELOCITY, PROFILE_VELOCITY, "profile vel")
+    if dxl_id in FLEX_IDS:                    # finger stiffness: the same as the tactile controller (dxl_protocol.py)
+        for ad_, v_, nm_ in ((PROTO.ADDR_POS_P_GAIN, PROTO.FLEX_P_GAIN, "P gain"),
+                             (PROTO.ADDR_POS_I_GAIN, PROTO.FLEX_I_GAIN, "I gain"),
+                             (PROTO.ADDR_POS_D_GAIN, PROTO.FLEX_D_GAIN, "D gain")):
+            if v_ is not None:
+                checked_write(packetHandler.write2ByteTxRx, dxl_id, ad_, int(v_), nm_)
 
 
 def setup_all_motors():
