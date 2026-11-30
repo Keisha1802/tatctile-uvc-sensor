@@ -312,6 +312,17 @@ class DxlLink:
             if self.dead_until:
                 return
             try:
+                vmin = None                                  # supply voltage: dips when the fingers squeeze hard
+                for i in FLEX:
+                    vv, r_, _ = self.pk.read2ByteTxRx(self.port, i, 144)
+                    if r_ == COMM_SUCCESS:
+                        vmin = vv / 10.0 if vmin is None else min(vmin, vv / 10.0)
+                if vmin is not None:
+                    self.vmin = min(getattr(self, "vmin", 99.0), vmin)
+                    if vmin < PROTO.VOLT_WARN and time.monotonic() - getattr(self, "t_volt", 0.0) > 5:
+                        self.t_volt = time.monotonic()
+                        print(f"[DXL] !! servo supply {vmin:.1f} V while squeezing (normal ~12.2 V): the power "
+                              f"supply is too weak for this grip -> servos / U2D2 may reset", flush=True)
                 for i in FLEX:                               # temperature of the fingers (they squeeze for long)
                     tc, res, _ = self.pk.read1ByteTxRx(self.port, i, PROTO.ADDR_PRESENT_TEMPERATURE)
                     if res == COMM_SUCCESS and tc >= PROTO.TEMP_WARN and time.monotonic() - self.t_temp.get(i, 0) > 10:
@@ -320,7 +331,19 @@ class DxlLink:
                               f"(it switches off by itself at its temperature limit)", flush=True)
                 for i in ORDER:
                     err, res, _ = self.pk.read1ByteTxRx(self.port, i, 70)
-                    if res != COMM_SUCCESS or not err:
+                    if res == COMM_SUCCESS and not err and i not in self.reboot_t:
+                        # TORQUE OFF WITHOUT AN ERROR = the servo restarted (supply dip while all fingers squeeze:
+                        # 30 Nov 14:36, feedback stopped and then a finger went limp) -> set it up again at once
+                        tq, r_, _ = self.pk.read1ByteTxRx(self.port, i, ADDR_TORQUE)
+                        if r_ == COMM_SUCCESS and tq == 0:
+                            vv, _, _ = self.pk.read2ByteTxRx(self.port, i, 144)
+                            print(f"[DXL] !! ID {i}: torque OFF without an error -> it restarted (supply dip? now "
+                                  f"{vv / 10:.1f} V) -> torque on again", flush=True)
+                            self.turn.pop(i, None)
+                            self._setup_one(i)
+                            self.n_restart = getattr(self, "n_restart", 0) + 1
+                        continue
+                    if res != COMM_SUCCESS:
                         continue
                     why = ", ".join(n for b, n in ((0, "voltage"), (2, "overheat"), (3, "encoder"), (4, "shock"),
                                                    (5, "OVERLOAD")) if err >> b & 1) or str(err)
@@ -352,12 +375,12 @@ class DxlLink:
         """-> list of 6 dicts (controller order) or None per servo; None when the bus is down"""
         with self.lock:
             if not self._revive():
-                return None
+                return self._bridge()
             try:
                 res = self.sr.txRxPacket()
             except Exception as e:
                 self._lost(e)
-                return None
+                return self._bridge()
             finally:
                 self.port.is_using = False
             out = []
@@ -383,6 +406,16 @@ class DxlLink:
                                 vel=vel * 0.229 * 2 * math.pi / 60.0 * sgn))
                 self.last[i] = (now, out[-1])
             return out if res == COMM_SUCCESS or any(x is not None for x in out) else None
+
+    def _bridge(self):
+        """U2D2 re-connecting: the servos HOLD their last goal by themselves, so up to 1.5 s the last readings
+        are reported (the controller kept stopping the grasp on every short USB drop, 30 Nov 14:36);
+        longer -> None -> the controller's own 'feedback stopped' safety stop"""
+        now = time.monotonic()
+        out = [self.last.get(i) for i in ORDER]
+        if all(lv is not None and now - lv[0] < 1.5 for lv in out):
+            return [lv[1] for lv in out]
+        return None
 
     def lines(self, secs):
         """ESP32-style feedback lines, ~every 20-40 ms (57600 baud)"""

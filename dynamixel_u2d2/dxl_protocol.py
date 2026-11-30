@@ -53,7 +53,7 @@ PROFILE_ACCELERATION = 10         # 214.6 rev/min^2 units (~210 deg/s^2): the so
 FLEX_P_GAIN = 2500
 FLEX_I_GAIN = 300
 FLEX_D_GAIN = None
-GRASP_CURRENT_FLEX = 900         # finger current cap under the TACTILE controller (its own guards --grip-load /
+GRASP_CURRENT_FLEX = 700         # finger current cap under the TACTILE controller (its own guards --grip-load /
                                   # --load-stop limit the force; the GUI keeps its own 'Grip current' slider). 900 + I 800 held
                                   # a stalled finger at high current until it tripped OVERLOAD (30 Nov)
 
@@ -66,3 +66,4 @@ ADDR_SHUTDOWN = 63
 ADDR_PRESENT_TEMPERATURE = 146
 FLEX_SHUTDOWN_CLEAR = 0x20        # bits removed from the finger servos' Shutdown register
 TEMP_WARN = 65
+VOLT_WARN = 11.0                  # V: below this the servo supply sags under the grip (warning)
