@@ -1351,6 +1351,27 @@ def main():
                     pid_e=0.0, pid_p=0.0, pid_dterm=0.0, dhist=[], d_filt=0.0, contact_deg=None,
                     d_hat=0.0, k_est=k0, x_frame=None, d_frame=0.0, x_prev=None, d_prev=None, predicted=False,
                     at_limit=False, new_frame=False, last_rx=None) for j in moving]
+    # PARKED FINGERS (2F grip, 30 Nov): a grip type's pose file may list "parked": [finger ids] that STAY OPEN.
+    # They are taken out of 'fingers' (no closing, no contact / balance / HOLD conditions); their joint keeps
+    # its open pose (the target array starts from P_open). Another grip type brings them back.
+    ALL_FINGERS = list(fingers)
+
+    def apply_parked(name):
+        try:
+            pk = set(int(x) for x in (json.load(open(sets_path.get(name, POSES))).get("parked") or []))
+        except (OSError, ValueError, TypeError):
+            pk = set()
+        act_ = [f for f in ALL_FINGERS if f["id"] not in pk]
+        if len(act_) < 2:
+            act_, pk = list(ALL_FINGERS), set()
+        for f in ALL_FINGERS:
+            if f["id"] in pk:
+                f.update(phase="parked", u=0.0, contact=False)
+            elif f["phase"] == "parked":
+                f["phase"] = "open"
+        fingers[:] = act_
+        if pk:
+            note(f"[GRIP] {name}: finger(s) {sorted(pk)} stay OPEN - grasping with ID{[f['id'] for f in act_]}")
     def par_setup():
         """PARALLEL grip alignment: the two fingers whose pads were turned (ID4-6 > 20 deg away from the
         circular grip) face the same way -> a PAIR, the third is the LONE finger opposite them.
@@ -3505,6 +3526,7 @@ def main():
     cv2.namedWindow(WIN)
     st["mouse3d"] = twin_view.Mouse3D(st["twin_view"])           # 3-D mouse: rotate / pan / zoom the twin hand
     st["pset"], st["psets"] = PSET[0], sorted(pose_sets(), key=lambda n: (n != "normal", n))
+    apply_parked(PSET[0])
     if PSET[0] not in st["psets"]:
         st["psets"].append(PSET[0])
     par_setup()
@@ -3627,6 +3649,7 @@ def main():
         B["phase"] = "idle"
         finger_ranges()
         PSET[0] = name
+        apply_parked(name)
         REL[0] = rel_for(name, P_open)
         st["pset"] = name
         par_setup()

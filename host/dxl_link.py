@@ -155,16 +155,21 @@ def sync_poses():
     sets_rel = {}
     for nm, (a, b) in SETS.items():
         o, c = grip_rel(a, flex, saved), grip_rel(b, flex, saved)
+        parked = []
         if nm != "normal":                              # open: the circular grip's fingers; pads: this grip's
+            # a finger this grip keeps OPEN in its close pose (2F: finger 3) is PARKED: it stays open
+            parked = [k + 1 for k, f in enumerate(FLEX) if abs(c[f] - o[f]) <= 60]
+            if nm == "2f_parallel" and 3 not in parked:  # 2-finger parallel: finger 3 always stays open
+                parked.append(3)
             c = {**{f: (c[f] if abs(c[f] - home_o[f]) > 60 else home_c[f]) for f in FLEX}, **{r: o[r] for r in ROT}}
             o = {**{f: home_o[f] for f in FLEX}, **{r: o[r] for r in ROT}}
         sx = PROTO.CLOSE_EXTRA_TICKS                     # forced extra closing, in the finger's closing direction
         c = {**c, **{f: c[f] + sx * (1 if flex[f][1] >= flex[f][0] else -1) for f in FLEX}}
-        sets_rel[nm] = (a, b, o, c)
-    far = {f: max([flex[f][1] - flex[f][0]] + [sr[3][f] for sr in sets_rel.values()],
+        sets_rel[nm] = (a, b, o, c, parked)
+    far = {f: max([flex[f][1] - flex[f][0]] + [sr[3][f] for sr in sets_rel.values() if FLEX.index(f) + 1 not in sr[4]],
                   key=lambda t: t * (1 if flex[f][1] >= flex[f][0] else -1)) for f in FLEX}
     lim_c = [round(deg(f, far[f]) - 2.0, 2) for f in FLEX]   # 2 deg beyond: the controller keeps 1 deg inside it
-    for nm, (a, b, o, c) in sets_rel.items():
+    for nm, (a, b, o, c, parked) in sets_rel.items():
         path = os.path.join(OUT_DIR, "servo_grasp.json" if nm == "normal" else f"servo_grasp_{nm}.json")
         try:
             p = json.load(open(path))
@@ -176,6 +181,7 @@ def sync_poses():
         # max open 1.5 deg beyond the open pose (the controller stays 1 deg inside it): with max open = the open
         # pose the grip-type change waited forever for 'fingers fully open' (target 1 deg short of it)
         p["limit_open"] = [round(max(v, 0.0) + 1.5, 2) for v in p["open"][:3]] + p["open"][3:]
+        p["parked"] = parked                            # controller finger ids that stay open in this grip
         p["_source"] = f"dynamixel_u2d2 calib.json + poses.json ('{a}' / '{b}'), {time.strftime('%Y-%m-%d %H:%M')}"
         tmp = path + ".tmp"
         with open(tmp, "w") as fh:
