@@ -875,7 +875,7 @@ def main():
         # 30 Nov 14:50: every grip type squeezes like the CIRCULAR grip (par-ratio 1: the lone finger of a
         # parallel / 2F / push grip gets the same depth and load target as the others), and smoother: PID kp 40 ->
         # 25, output limit 20 -> 12 deg/s, more derivative damping, gentler first touch
-        DXL_PRESET = {"balance": "pressure", "par-ratio": "1.0", "load-share": "12", "fast": "90", "speed": "20", "pre-speed": "8",
+        DXL_PRESET = {"balance": "pressure", "lone-load": "1.45", "load-share": "12", "fast": "90", "speed": "20", "pre-speed": "8",
                       "search": "10", "vmax": "12", "kp": "25", "ki": "3", "kd": "0.6", "excursion": "25",
                       "depth-ref": "0.6", "grip-load": "0.6", "load-stop": "0.9"}
         for k_, v_ in DXL_PRESET.items():
@@ -1108,6 +1108,13 @@ def main():
     excursion = opt(args, "excursion", 10.0)             # deg: PID may move a finger this far from where it touched
                                                          # (the force is limited by --grip-load / --load-stop)
     grip_load = opt(args, "grip-load", 0.8)              # Nm: a finger above this never closes further, it backs off
+    # PARALLEL / 2F / PUSH grips: the LONE finger holds the object against the pair, so (statics) it carries the
+    # force of BOTH pair fingers. With the same --grip-load for all three, the lone finger reached it while each
+    # pair finger had half -> the whole grip was capped at half the circular grip's (30 Nov "too soft in
+    # parallel"). --lone-load = the lone finger's guard x --grip-load (never above 0.95 x --load-stop);
+    # --par-load = its share of the load in the load sharing (2 = force of two fingers).
+    lone_load = opt(args, "lone-load", 1.0)
+    par_load = opt(args, "par-load", 2.0)
     backoff = opt(args, "backoff", 2.0)                  # deg/s: back-off speed of a finger above --grip-load
     release_deg = opt(args, "release-deg", 5.0)          # deg: all fingers open this much on a hard load stop
     # BASE (the joints that are not fingers, e.g. ID4-6) realigns the hand so the fingers press evenly
@@ -1496,6 +1503,16 @@ def main():
         return v
 
 
+    def is_lone(g):
+        P_ = st.get("par")
+        return bool(P_) and g["id"] == P_.get("lone")
+
+    def gcap(g):
+        """this finger's force guard (N*m): --grip-load, the lone finger of a paired grip x --lone-load"""
+        if is_lone(g):
+            return min(grip_load * lone_load, 0.95 * max(st["load_stop"], grip_load))
+        return grip_load
+
     def coordinate(now):
         """Grip controller for the fingers that touch (not one PID per finger, which made the
         opposing fingers push the object into each other):
@@ -1535,7 +1552,7 @@ def main():
                 st["c_i"] = float(np.clip(st["c_i"] + e * dt_s, -0.1, 0.1))
             st["c_v"], st["c_e"] = (v if abs(v) >= 0.05 else 0.0), e
         if modal or mounted or rf_hold or grip_ff:
-            Lmax = max(abs(g["load"]) for g in free)             # load feed-forward on the common grip
+            Lmax = max(abs(g["load"]) * grip_load / gcap(g) for g in free)   # load feed-forward on the common grip
             Lcap = mt_load if mounted else grip_load
             if grip_ff and not (modal or mounted or rf_hold):
                 Lcap = 0.9 * grip_load                   # stop BELOW the guard: load noise no longer trips it
@@ -1565,7 +1582,7 @@ def main():
             fg["bal_i"] = float(np.clip(fg.get("bal_i", 0.0) + diff * TICK, -0.05, 0.05))
             fg["bal"] = kb * diff + kbi * fg["bal_i"]
         if load_share > 0 and len(free) >= 2:
-            wl = {g["id"]: PW.get(g["id"], 1.0) ** 1.5 for g in free}
+            wl = {g["id"]: (par_load if is_lone(g) else 1.0) for g in free}
             ln = {g["id"]: abs(g["load"]) / wl[g["id"]] for g in free}
             lm = float(np.mean(list(ln.values())))
             for fg in free:
@@ -3962,11 +3979,11 @@ def main():
                             moving_free = (not fg["contact"] and not fg.get("pre") and fg["phase"] == "close"
                                            and fg["u"] < fg.get("u_pg", 0.0) + 2.0 * rate
                                            and abs(fg["load"]) < 0.9 * max(st["load_stop"], grip_load + 0.1))
-                            if abs(fg["load"]) > grip_load and not moving_free:
+                            if abs(fg["load"]) > gcap(fg) and not moving_free:
                                 fg["u"] = max(0.0, min(fg["u"], u_now) - backoff * rate * dt)
                                 if not fg.get("guard") and now - fg.get("t_guard", 0.0) > 2.0:
                                     fg["t_guard"] = now
-                                    note(f"[GUARD] ID {fg['id']} load {abs(fg['load']):.2f} Nm > {grip_load:.2f}: backing off")
+                                    note(f"[GUARD] ID {fg['id']} load {abs(fg['load']):.2f} Nm > {gcap(fg):.2f}: backing off")
                                 if not fg.get("guard") and st["mode"] == "GRASP" and fg["contact"]:
                                     # the grip asks for more depth than the load limit allows: the
                                     # reachable depth IS the grip (no push / guard / push cycle)
