@@ -960,9 +960,7 @@ def main():
                 nm = "normal" if path == base_json else os.path.basename(path)[len("servo_grasp_"):-5]
                 out[nm] = (path, np.array(p_["open"], float), np.array(p_["closed"], float))
                 sets_path[nm] = path
-        if "normal" in out:                              # ID1-3 of every grip type = the circular grip's
-            for nm, (path, Po_, Pc_) in out.items():
-                Po_[:N // 2], Pc_[:N // 2] = out["normal"][1][:N // 2], out["normal"][2][:N // 2]
+        # every grip type keeps ITS OWN finger poses (ID1-3), e.g. PUSH: only ID2 closes, ID1 / ID3 parked
         return out
     if not moving:
         sys.exit("[ERROR] open and closed poses are (almost) the same; teach them again")
