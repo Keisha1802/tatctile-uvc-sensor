@@ -39,7 +39,7 @@ N = 6
 # the sketch clamps every command: servos 1-3 to +-110 deg, servos 4-6 to +-120 deg
 LIMIT_DEG = [110, 110, 110, 120, 120, 120]
 # zero_offset[] currently in the sketch (raw encoder ticks 0..4095); --zero=a,b,c,d,e,f if changed
-ZERO_SKETCH = [2104, 2051, 2013, 1343, 2663, 3033]
+ZERO_SKETCH = [2194, 2073, 2147, 3396, 3714, 2976]   # measured 2026-12-03 (raw encoder vs sketch angle)
 
 
 def busy_exit(port, err):
