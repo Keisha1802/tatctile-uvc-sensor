@@ -33,8 +33,36 @@ SMS_STS st;
 int found[MAX_ID + 1];
 int nFound = 0;
 
+int busRx = S_RXD, busTx = S_TXD;
+long busBaud = BUS_BAUD;
+
+bool anyServo() {                         // quick: IDs 1..12
+  for (int id = 1; id <= 12; id++) if (st.Ping(id) != -1) return true;
+  return false;
+}
+
+void findBus() {                          // the lab sketch may use another baud / swapped pins
+  long bauds[] = {1000000, 500000, 250000, 128000, 115200, 76800, 57600, 38400};
+  int pins[2][2] = {{S_RXD, S_TXD}, {S_TXD, S_RXD}};
+  for (int p = 0; p < 2; p++)
+    for (int b = 0; b < 8; b++) {
+      Serial1.end();
+      Serial1.begin(bauds[b], SERIAL_8N1, pins[p][0], pins[p][1]);
+      delay(30);
+      if (anyServo()) {
+        busRx = pins[p][0]; busTx = pins[p][1]; busBaud = bauds[b];
+        Serial.printf("[BUS] servos answer at %ld baud, RX %d TX %d\n", busBaud, busRx, busTx);
+        return;
+      }
+    }
+  Serial1.end();
+  Serial1.begin(BUS_BAUD, SERIAL_8N1, S_RXD, S_TXD);
+  Serial.println("[BUS] no servo at any baud / pin order: DC power on? (USB alone does not power the servos)");
+}
+
 void scan() {
   nFound = 0;
+  if (!anyServo()) findBus();
   Serial.println("[SCAN] IDs 0..253 ...");
   for (int id = 0; id <= MAX_ID; id++) {
     if (st.Ping(id) != -1) {
@@ -88,9 +116,9 @@ void setup() {
   Serial.begin(115200);
   Serial1.begin(BUS_BAUD, SERIAL_8N1, S_RXD, S_TXD);
   st.pSerial = &Serial1;
-  delay(1000);
+  delay(2000);                            // let the servos boot
   scan();
-  Serial.println("commands: s | w | g <id> | g all | t <id> 0|1");
+  Serial.println("commands: s | w | g <id> | g all | t <id> 0|1 | i <old> <new> | o <id> | z <id> <shift> | c <id> | c all");
 }
 
 void setId(int oldId, int newId) {
