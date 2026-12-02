@@ -3505,7 +3505,8 @@ def main():
         _, Po, Pc = sets[name]
         sp_ = Pc - Po
         mv = [j for j in range(N) if abs(sp_[j]) > 2.0]
-        if mv != moving:
+        parked = [j for j in moving if j not in mv]          # e.g. PUSH: only ID2 closes, ID1 / ID3 stay open
+        if not mv or any(j not in moving for j in mv):
             st["msg"] = (f"grip type {name}: its open / closed poses move ID{[j + 1 for j in mv]}, "
                          f"this hand closes ID{[j + 1 for j in moving]} -> fix the poses")
             note(f"[GRIP] {st['msg']}")
@@ -3514,6 +3515,15 @@ def main():
         for j in range(N):
             if j not in moving:
                 Pc[j] = Po[j]                    # rotation joints: one angle for the whole grasp
+        for j in parked:                         # a PARKED finger: held at its open angle the whole grasp;
+            sg_ = np.sign(span[j]) or -1.0       # a dummy closing direction keeps the maths of u finite
+            Pc[j] = Po[j] + sg_ * 10.0
+        for fg in fingers:
+            fg["parked"] = fg["j"] in parked
+            if fg["parked"]:
+                fg["u"], fg["contact"] = 0.0, False
+        if parked:
+            note(f"[GRIP] grip type '{name}': ID{[j + 1 for j in parked]} stay at their open angle (parked)")
         old_open = np.array([a_ if a_ is not None else P_open[i] for i, (a_, _) in enumerate(st["servo"])], float)
         P_open[:], P_closed[:] = Po, Pc
         span[:] = P_closed - P_open
@@ -3617,6 +3627,9 @@ def main():
                 fg["contact"] = x is not None and abs(x["load"]) > contact_load
                 fg["depth"] = 0.0
 
+        for fg in fingers:                       # PARKED fingers (grip type closes only some): never touch / close
+            if fg.get("parked"):
+                fg["contact"], fg["u"] = False, 0.0
         # ---- control ----
         if sending:
             if f is None or now - t_fb > 0.5:
@@ -3931,7 +3944,8 @@ def main():
                     # target pose -> ramp the command (each joint <= speed deg/s)
                     tgt = P_open.copy() + (B["off"] if (use_base or use_rg) else 0.0)
                     for fg in fingers:
-                        tgt[fg["j"]] = P_open[fg["j"]] + fg["u"] * span[fg["j"]]
+                        tgt[fg["j"]] = (P_open[fg["j"]] if fg.get("parked")
+                                        else P_open[fg["j"]] + fg["u"] * span[fg["j"]])
                     GS = st.get("gs")
                     if GS is not None:                          # grip-type change, staged (see switch_grip)
                         if st["mode"] != "OPEN":
