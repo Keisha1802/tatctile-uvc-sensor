@@ -17,6 +17,9 @@
 //   z <id> <shift>  SHIFT servo <id>'s encoder by <shift> steps (stored in the servo): its position
 //                reading moves by <shift>, so the encoder end (0 / 4095) moves away from the pose.
 //                Torque goes OFF first (nothing moves). Prints the NEW zero_offset for the lab sketch.
+//   c <id>       CENTRE: servo <id>'s CURRENT position becomes encoder 2048 (the middle, stored in the
+//   c all        servo), so the encoder end (0 / 4095) is half a turn away. Torque OFF first.
+//                Prints the PC command that keeps every angle the same (servo_fw.py encshift-add).
 // Nothing moves except with 'g'. Check nothing can be pinched before 'g'.
 #include <SCServo.h>
 
@@ -162,6 +165,22 @@ void shiftEncoder(int id, int shift) {
   Serial.printf("[OFS] could not shift as asked: offset put back to %d, position %d\n", o0, st.ReadPos(id));
 }
 
+void centre(int id) {
+  if (st.Ping(id) == -1) { Serial.printf("[CTR] no servo answers as ID %d\n", id); return; }
+  st.EnableTorque(id, 0);
+  delay(100);
+  int p0 = st.ReadPos(id), o0 = readOfs(id);
+  st.unLockEprom(id);
+  st.CalibrationOfs(id);                  // current position -> 2048
+  delay(100);
+  st.LockEprom(id);
+  delay(100);
+  int p1 = st.ReadPos(id), d = wrapDiff(p1, p0);
+  Serial.printf("[CTR] ID %d: position %d -> %d (offset %d -> %d), shifted %+d\n", id, p0, p1, o0, readOfs(id), d);
+  if (abs(p1 - 2048) > 30) Serial.printf("[CTR] ID %d: NOT at 2048 - centring failed, nothing to change on the PC\n", id);
+  else Serial.printf("RUN:  ./run.sh --script=servo_fw.py encshift-add %d %d\n", id, d);
+}
+
 void loop() {
   if (!Serial.available()) return;
   String line = Serial.readStringUntil('\n');
@@ -182,11 +201,14 @@ void loop() {
     else Serial.println("usage: i <old> <new>");
   }
   else if (line.startsWith("o ")) showOfs(line.substring(2).toInt());
+  else if (line == "c all") { for (int i = 0; i < nFound; i++) centre(found[i]);
+                              Serial.println("[CTR] torque stays OFF until the lab sketch runs again."); }
+  else if (line.startsWith("c ")) centre(line.substring(2).toInt());
   else if (line.startsWith("z ")) {
     int sp = line.indexOf(' ', 2);
     if (sp > 0) shiftEncoder(line.substring(2, sp).toInt(), line.substring(sp + 1).toInt());
     else Serial.println("usage: z <id> <shift steps>");
   }
   else if (line.length())
-    Serial.println("commands: s | w | g <id> | g all | t <id> 0|1 | i <old> <new> | o <id> | z <id> <shift>");
+    Serial.println("commands: s | w | g <id> | g all | t <id> 0|1 | i <old> <new> | o <id> | z <id> <shift> | c <id> | c all");
 }

@@ -121,6 +121,11 @@ def load_invert():
 TICK_DEG = 360.0 / 4095.0
 
 
+def wrap_pi(r):
+    """angle into (-pi, pi]: a shift of +x or x-4096 ticks is the same encoder position"""
+    return (r + math.pi) % (2.0 * math.pi) - math.pi if abs(r) > math.pi else r
+
+
 def load_shift():
     """servo_map.json 'enc_shift': [ticks per SERVO ID 1..6]: that servo's encoder was shifted inside the
     servo (servo_id_scan 'z <id> <ticks>') while the sketch's zero_offset stayed: its sketch angle reads
@@ -134,7 +139,7 @@ def load_shift():
         return None
 
 
-def set_shift(sid, ticks):
+def set_shift(sid, ticks, add=False):
     import json
     try:
         d = json.load(open(MAP_JSON))
@@ -142,7 +147,8 @@ def set_shift(sid, ticks):
         d = {}
     v = list(d.get("enc_shift", [0] * N)) + [0] * N
     v = v[:N]
-    v[sid - 1] = int(ticks)
+    v[sid - 1] = int(round(ticks + (v[sid - 1] if add else 0)))
+    ticks = v[sid - 1]
     d["enc_shift"] = v
     json.dump(d, open(MAP_JSON, "w"), indent=1)
     print(f"[SHIFT] servo ID {sid}: encoder shifted {int(ticks):+d} ticks ({ticks * TICK_DEG:+.1f} deg) -> {MAP_JSON}")                               # the sketch: raw = zero + rad*4095/(2 pi)
@@ -196,7 +202,7 @@ class Link:
             for k, g in enumerate(groups):
                 if g[0] != "ERR" and self.shift[k]:
                     try:
-                        g[0] = repr(float(g[0]) - self.shift[k])
+                        g[0] = repr(wrap_pi(float(g[0]) - self.shift[k]))
                     except ValueError:
                         pass
         out = []
@@ -239,7 +245,7 @@ class Link:
             q = out
         q = list(q)
         if self.shift:
-            q = [q[k] + self.shift[k] for k in range(N)]
+            q = [wrap_pi(q[k] + self.shift[k]) if self.shift[k] else q[k] for k in range(N)]
         for k in range(N if self.clamp else 0):            # never command past a servo's encoder wrap
             lo, hi = wrap_safe_deg(k)
             q[k] = min(max(q[k], math.radians(lo)), math.radians(hi))
@@ -512,10 +518,10 @@ def main():
             zero = [int(v) for v in a.split("=", 1)[1].split(",")]; args.remove(a)
             if len(zero) != N:
                 sys.exit("--zero needs 6 values (zero_offset of the sketch)")
-    if args and args[0] == "encshift":                     # no serial port needed
+    if args and args[0] in ("encshift", "encshift-add"):  # no serial port needed
         if len(args) < 3:
             sys.exit("usage: servo_fw.py encshift <servo ID> <ticks>   (the number servo_id_scan's 'z' printed)")
-        set_shift(int(args[1]), float(args[2]))
+        set_shift(int(args[1]), float(args[2]), add=args[0] == "encshift-add")
         return
     port = port or find_port()
     if not os.access(port, os.R_OK | os.W_OK):
