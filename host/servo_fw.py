@@ -118,7 +118,34 @@ def load_invert():
         return None
 
 
-TICK_DEG = 360.0 / 4095.0                               # the sketch: raw = zero + rad*4095/(2 pi)
+TICK_DEG = 360.0 / 4095.0
+
+
+def load_shift():
+    """servo_map.json 'enc_shift': [ticks per SERVO ID 1..6]: that servo's encoder was shifted inside the
+    servo (servo_id_scan 'z <id> <ticks>') while the sketch's zero_offset stayed: its sketch angle reads
+    ticks * TICK_DEG too high. Applied to every reading and command (also in raw mode)."""
+    try:
+        import json
+        v = [float(x) for x in json.load(open(MAP_JSON)).get("enc_shift", [])][:N]
+        v += [0.0] * (N - len(v))
+        return [math.radians(t * TICK_DEG) for t in v] if any(v) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def set_shift(sid, ticks):
+    import json
+    try:
+        d = json.load(open(MAP_JSON))
+    except (OSError, ValueError):
+        d = {}
+    v = list(d.get("enc_shift", [0] * N)) + [0] * N
+    v = v[:N]
+    v[sid - 1] = int(ticks)
+    d["enc_shift"] = v
+    json.dump(d, open(MAP_JSON, "w"), indent=1)
+    print(f"[SHIFT] servo ID {sid}: encoder shifted {int(ticks):+d} ticks ({ticks * TICK_DEG:+.1f} deg) -> {MAP_JSON}")                               # the sketch: raw = zero + rad*4095/(2 pi)
 
 
 def wrap_safe_deg(k):
@@ -132,6 +159,10 @@ def wrap_safe_deg(k):
 class Link:
     def __init__(self, port, baud, raw=False, clamp=False):
         self.clamp = clamp                              # False (servo_gui): no wrap limit on commands
+        self.shift = load_shift()                       # per servo ID: encoder shifted inside the servo
+        if self.shift:
+            print("[MAP] encoder shift: " + "  ".join(f"servo ID {k + 1} {math.degrees(r):+.1f} deg"
+                                                      for k, r in enumerate(self.shift) if r))
         self.s = open_or_explain(port, baud, 0.2)
         self.buf = b""
         self.map = None if raw else load_map()          # controller joint j <- sketch ID map[j]
@@ -159,7 +190,15 @@ class Link:
                 except ValueError:
                     continue
                 if abs(r) > math.pi:
-                    g[0] = repr(r - math.copysign(4096.0 / 4095.0 * 2.0 * math.pi, r))
+                    r -= math.copysign(4096.0 / 4095.0 * 2.0 * math.pi, r)
+                g[0] = repr(r)
+        if self.shift:
+            for k, g in enumerate(groups):
+                if g[0] != "ERR" and self.shift[k]:
+                    try:
+                        g[0] = repr(float(g[0]) - self.shift[k])
+                    except ValueError:
+                        pass
         out = []
         for j, m in enumerate(self.map or range(1, N + 1)):
             g = groups[m - 1]
@@ -199,6 +238,8 @@ class Link:
                 out[m - 1] = -q[j] if self.inv and self.inv[j] else q[j]
             q = out
         q = list(q)
+        if self.shift:
+            q = [q[k] + self.shift[k] for k in range(N)]
         for k in range(N if self.clamp else 0):            # never command past a servo's encoder wrap
             lo, hi = wrap_safe_deg(k)
             q[k] = min(max(q[k], math.radians(lo)), math.radians(hi))
@@ -471,6 +512,11 @@ def main():
             zero = [int(v) for v in a.split("=", 1)[1].split(",")]; args.remove(a)
             if len(zero) != N:
                 sys.exit("--zero needs 6 values (zero_offset of the sketch)")
+    if args and args[0] == "encshift":                     # no serial port needed
+        if len(args) < 3:
+            sys.exit("usage: servo_fw.py encshift <servo ID> <ticks>   (the number servo_id_scan's 'z' printed)")
+        set_shift(int(args[1]), float(args[2]))
+        return
     port = port or find_port()
     if not os.access(port, os.R_OK | os.W_OK):
         sys.exit(f"[ERROR] no permission for {port}:  sg dialout -c \"...\"  or log out/in once")

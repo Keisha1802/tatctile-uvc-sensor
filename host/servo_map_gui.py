@@ -104,7 +104,11 @@ def main():
         for sid, j in role_of.items():
             mp[j] = sid
         invj = [bool(inv_of[mp[j]]) for j in range(N)]
-        json.dump({"map": mp, "invert": invj, "roles": {f"joint {j + 1} ({ROLES[j]})": f"servo ID {mp[j]}" for j in range(N)},
+        try:
+            keep = {k: v for k, v in json.load(open(fw.MAP_JSON)).items() if k == "enc_shift"}
+        except (OSError, ValueError):
+            keep = {}
+        json.dump({**keep, "map": mp, "invert": invj, "roles": {f"joint {j + 1} ({ROLES[j]})": f"servo ID {mp[j]}" for j in range(N)},
                    "saved": time.strftime("%Y-%m-%d %H:%M")}, open(fw.MAP_JSON, "w"), indent=1)
         msg[0] = f"saved: joint 1..6 = servo ID {mp}, inverted joints {[j + 1 for j in range(N) if invj[j]]}"
         print("[MAP]", msg[0])

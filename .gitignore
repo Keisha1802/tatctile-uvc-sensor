@@ -21,3 +21,4 @@ host/grasp_logs/
 host/ml_data/
 host/wrist_cal.json
 host/servo_map.json
+firmware/lab_backup.bin
