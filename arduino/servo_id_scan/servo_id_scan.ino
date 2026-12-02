@@ -13,6 +13,10 @@
 //   g all        wiggle each servo in turn
 //   t <id> 0|1   torque off / on
 //   i <old> <new>  give servo <old> the ID <new> (stored in the servo; refused if <new> is taken)
+//   o <id>       show servo <id>'s encoder offset (position correction) and position
+//   z <id> <shift>  SHIFT servo <id>'s encoder by <shift> steps (stored in the servo): its position
+//                reading moves by <shift>, so the encoder end (0 / 4095) moves away from the pose.
+//                Torque goes OFF first (nothing moves). Prints the NEW zero_offset for the lab sketch.
 // Nothing moves except with 'g'. Check nothing can be pinched before 'g'.
 #include <SCServo.h>
 
@@ -101,6 +105,63 @@ void setId(int oldId, int newId) {
   scan();
 }
 
+#define OFS_ADDR 31          // SMS_STS_OFS_L: position correction, bit 11 = sign, +-2047 steps
+
+int readOfs(int id) {
+  int v = st.readWord(id, OFS_ADDR);
+  if (v < 0) return -99999;
+  return (v & 0x800) ? -(v & 0x7FF) : (v & 0x7FF);
+}
+
+bool writeOfs(int id, int ofs) {
+  if (ofs > 2047 || ofs < -2047) return false;
+  int v = ofs < 0 ? ((-ofs) | 0x800) : ofs;
+  st.unLockEprom(id);
+  int r = st.writeWord(id, OFS_ADDR, v);
+  delay(50);
+  st.LockEprom(id);
+  delay(50);
+  return r != -1;
+}
+
+int wrapDiff(int a, int b) {            // a - b on the 0..4095 circle, -2048..2047
+  int d = (a - b) % 4096;
+  if (d > 2047) d -= 4096;
+  if (d < -2048) d += 4096;
+  return d;
+}
+
+void showOfs(int id) {
+  if (st.Ping(id) == -1) { Serial.printf("[OFS] no servo answers as ID %d\n", id); return; }
+  Serial.printf("[OFS] ID %d: offset %d  position %d\n", id, readOfs(id), st.ReadPos(id));
+}
+
+void shiftEncoder(int id, int shift) {
+  if (st.Ping(id) == -1) { Serial.printf("[OFS] no servo answers as ID %d\n", id); return; }
+  st.EnableTorque(id, 0);                 // a new reading with torque on would make it move
+  delay(100);
+  int o0 = readOfs(id), p0 = st.ReadPos(id);
+  if (o0 == -99999 || p0 < 0) { Serial.println("[OFS] read failed"); return; }
+  Serial.printf("[OFS] ID %d torque OFF. before: offset %d  position %d\n", id, o0, p0);
+  // the sign convention of the offset is not the same in every firmware: try one, check, else the other
+  int tries[2] = {o0 - shift, o0 + shift};
+  for (int k = 0; k < 2; k++) {
+    if (!writeOfs(id, tries[k])) { Serial.printf("[OFS] offset %d out of range (+-2047)\n", tries[k]); continue; }
+    delay(100);
+    int p1 = st.ReadPos(id), d = wrapDiff(p1, p0);
+    Serial.printf("[OFS] offset %d -> position %d (moved %+d)\n", tries[k], p1, d);
+    if (abs(d - shift) < 30) {
+      Serial.printf("[OFS] DONE. reading shifted by %+d steps.\n", d);
+      Serial.printf("[OFS] in the lab sketch: zero_offset of this servo = old value %+d  (e.g. 1343 -> %d)\n",
+                    d, (1343 + d + 4096) % 4096);
+      Serial.println("[OFS] torque stays OFF until the lab sketch runs again.");
+      return;
+    }
+  }
+  writeOfs(id, o0);
+  Serial.printf("[OFS] could not shift as asked: offset put back to %d, position %d\n", o0, st.ReadPos(id));
+}
+
 void loop() {
   if (!Serial.available()) return;
   String line = Serial.readStringUntil('\n');
@@ -120,5 +181,12 @@ void loop() {
     if (sp > 0) setId(line.substring(2, sp).toInt(), line.substring(sp + 1).toInt());
     else Serial.println("usage: i <old> <new>");
   }
-  else if (line.length()) Serial.println("commands: s | w | g <id> | g all | t <id> 0|1 | i <old> <new>");
+  else if (line.startsWith("o ")) showOfs(line.substring(2).toInt());
+  else if (line.startsWith("z ")) {
+    int sp = line.indexOf(' ', 2);
+    if (sp > 0) shiftEncoder(line.substring(2, sp).toInt(), line.substring(sp + 1).toInt());
+    else Serial.println("usage: z <id> <shift steps>");
+  }
+  else if (line.length())
+    Serial.println("commands: s | w | g <id> | g all | t <id> 0|1 | i <old> <new> | o <id> | z <id> <shift>");
 }
