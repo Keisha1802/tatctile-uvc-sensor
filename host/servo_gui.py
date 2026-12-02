@@ -21,8 +21,11 @@ Keys (click the window first):
   m      MAX CLOSED here: the current angle of every joint = the furthest it may close ("limit")
   n      MAX OPEN here:   the current angle of every joint = the furthest it may open ("limit_open")
   o / c  OPEN pose / CLOSED pose here (= servo_grasp.py teach open / closed)
-  u      sliders ignore the max limits (to find a NEW max) / back to clamped
-  The limits are drawn as red marks on each bar; the sliders stay inside them (1 deg margin).
+  u      max limits ON / OFF. Default OFF: sliders and typed targets go over the whole range
+  t      TYPE A TARGET (deg), Enter = go, ESC = cancel, Backspace = delete:
+           "3 45"            -> joint 3 to +45 deg
+           "10 20 30 0 0 0"  -> all six joints
+  The limits are drawn as red marks on each bar; with limits ON the sliders stay inside them (1 deg margin).
 Safety: sending stops by itself when a servo reads ERR or the feedback stops (0.5 s), when
 |load| stays above the load limit for 0.3 s (e.g. a gripper squeezing the tactile sensor;
 ignored for 1 s after start, when torque switches on; slider 0 = off), or when a servo
@@ -182,7 +185,7 @@ def main():
     f, _ = rd.get()
     cur = [math.degrees(x["pos"]) if x else 0.0 for x in (f or [None] * N)]
     P0 = load_poses()
-    st = dict(sending=False, speed=10.0, load_lim=3.0, msg="", fb=f, t_start=0.0, heavy_n=0, use_lim=True,
+    st = dict(sending=False, speed=10.0, load_lim=3.0, msg="", fb=f, t_start=0.0, heavy_n=0, use_lim=False, typing=None,
               lim_c=list(P0.get("limit") or [None] * N), lim_o=list(P0.get("limit_open") or [None] * N),
               target=[max(-LIM[i], min(LIM[i], cur[i])) for i in range(N)], cmd=list(cur))
 
@@ -242,8 +245,37 @@ def main():
                     link.send([math.radians(c) for c in st["cmd"]])
                     t_next = now + TICK
 
+        if st["typing"] is not None:
+            st["msg"] = f"TARGET (deg): {st['typing']}_    ('3 45' = joint 3, or 6 numbers; Enter / ESC)"
         cv2.imshow(WIN, draw(st))
         k = cv2.waitKey(20) & 0xFF
+        if st["typing"] is not None:              # typed-target mode swallows every key
+            if k in (13, 10):
+                txt, st["typing"] = st["typing"], None
+                try:
+                    v = [float(x) for x in txt.replace(",", " ").split()]
+                except ValueError:
+                    v = []
+                if len(v) == 2 and float(v[0]).is_integer() and 1 <= int(v[0]) <= N:
+                    tg = list(st["target"]); tg[int(v[0]) - 1] = v[1]
+                elif len(v) == N:
+                    tg = v
+                else:
+                    tg = None
+                if tg is None:
+                    st["msg"] = f"not understood: '{txt}' (type '3 45' or six numbers)"
+                else:
+                    set_targets(tg)
+                    st["msg"] = ("target: " + " ".join(f"ID{i + 1} {a:+.0f}" for i, a in enumerate(st["target"]))
+                                 + ("" if st["sending"] else "   (press SPACE to send)"))
+                    print("[TARGET] " + st["msg"])
+            elif k == 27:
+                st["typing"], st["msg"] = None, "target typing cancelled"
+            elif k in (8, 127):
+                st["typing"] = st["typing"][:-1]
+            elif k != 255 and chr(k) in "0123456789-+. ,":
+                st["typing"] += chr(k)
+            continue
         if 65 <= k <= 90:                       # CAPS LOCK: H = h, Q = q, ...
             k += 32
         if k in (ord("q"), 27):
@@ -260,7 +292,7 @@ def main():
                     st["msg"] = f"cannot start: ID {out} outside the sketch limits (move by hand / re-zero)"
                 else:
                     st["cmd"] = list(act); set_targets(act)
-                    st["sending"], st["msg"] = True, "sending: drag a slider; SPACE = stop"
+                    st["sending"], st["msg"] = True, "sending: drag a slider or t = type a target; SPACE = stop"
                     st["t_start"], st["heavy_n"] = time.monotonic(), 0
                     print("[START] sending (targets = current angles)")
         elif k == ord("h") and f is not None and all(x is not None for x in f):
@@ -297,6 +329,8 @@ def main():
                 lab = {"limit": "MAX CLOSED", "limit_open": "MAX OPEN", "open": "OPEN pose", "closed": "CLOSED pose"}[key]
                 st["msg"] = f"{lab} saved: " + " ".join(f"ID{i + 1} {a:+.1f}" for i, a in enumerate(act))
                 print(f"[SAVE] {st['msg']} -> {POSES}")
+        elif k == ord("t"):
+            st["typing"] = ""
         elif k == ord("u"):
             st["use_lim"] = not st["use_lim"]
             st["msg"] = ("limits ON: sliders stay inside max closed / max open" if st["use_lim"]
