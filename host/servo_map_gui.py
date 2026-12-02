@@ -12,6 +12,7 @@ Window, one row per servo ID 1..6 (the sketch's servo_ids):
   angle / load live, 'moved' = how far it moved since start (the row lights up while it moves)
   [WIGGLE]  that servo moves +-5 deg and back, all others HOLD where they are -> watch which joint moves
   [role]    click to cycle: finger A / B / C, rotation A / B / C   (rotation A turns finger A, ...)
+  [DIR]     normal / INVERTED: the rocker is on the servo's other horn side -> the joint turns the other way
   [SAVE]    writes servo_map.json (every role exactly once)   [RESET]  roles = ID order (1..6)
   q / ESC   quit
 The controller needs: joint 1-3 = fingers A-C (the ones that close), joint 4-6 = rotations of A-C.
@@ -31,7 +32,7 @@ import servo_fw as fw
 N = fw.N
 ROLES = ["finger A", "finger B", "finger C", "rotation A", "rotation B", "rotation C"]
 WIN = "Servo map (WIGGLE = identify, click role to change, SAVE)"
-W, ROW_H, TOP = 900, 70, 60
+W, ROW_H, TOP = 1040, 70, 60
 
 
 class Reader(threading.Thread):
@@ -61,6 +62,8 @@ def main():
 
     m = fw.load_map() or list(range(1, N + 1))           # map[joint] = servo ID
     role_of = {sid: j for j, sid in enumerate(m)}         # servo ID -> joint index
+    inv0 = fw.load_invert() or [False] * N
+    inv_of = {sid: inv0[j] for j, sid in enumerate(m)}    # servo ID -> inverted (follows the servo)
     start = {}
     msg = ["WIGGLE a servo to see which joint it is, then set its role. SAVE when done."]
     busy = [False]
@@ -100,9 +103,10 @@ def main():
         mp = [0] * N
         for sid, j in role_of.items():
             mp[j] = sid
-        json.dump({"map": mp, "roles": {f"joint {j + 1} ({ROLES[j]})": f"servo ID {mp[j]}" for j in range(N)},
+        invj = [bool(inv_of[mp[j]]) for j in range(N)]
+        json.dump({"map": mp, "invert": invj, "roles": {f"joint {j + 1} ({ROLES[j]})": f"servo ID {mp[j]}" for j in range(N)},
                    "saved": time.strftime("%Y-%m-%d %H:%M")}, open(fw.MAP_JSON, "w"), indent=1)
-        msg[0] = f"saved {fw.MAP_JSON}: joint 1..6 = servo ID {mp}"
+        msg[0] = f"saved: joint 1..6 = servo ID {mp}, inverted joints {[j + 1 for j in range(N) if invj[j]]}"
         print("[MAP]", msg[0])
 
     def on_mouse(ev, x, y, flags, _):
@@ -114,6 +118,7 @@ def main():
             elif 220 <= x <= 400:
                 for i in range(1, N + 1):
                     role_of[i] = i - 1
+                    inv_of[i] = False
                 msg[0] = "roles reset to the ID order (not saved yet)"
             return
         r = (y - TOP) // ROW_H
@@ -123,6 +128,9 @@ def main():
                 wiggle(sid)
             elif 700 <= x <= 880:
                 role_of[sid] = (role_of[sid] + 1) % N
+            elif 900 <= x <= 1030:
+                inv_of[sid] = not inv_of[sid]
+                msg[0] = f"ID {sid} {'INVERTED' if inv_of[sid] else 'normal'} (not saved yet)"
 
     cv2.namedWindow(WIN)
     cv2.setMouseCallback(WIN, on_mouse)
@@ -154,6 +162,9 @@ def main():
             dup = joints.count(j) > 1
             cv2.rectangle(img, (700, y + 12), (880, y + 52), (60, 60, 200) if dup else (70, 160, 90), -1)
             cv2.putText(img, ROLES[j], (712, y + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            cv2.rectangle(img, (900, y + 12), (1030, y + 52), (30, 120, 230) if inv_of[sid] else (150, 150, 150), -1)
+            cv2.putText(img, "INVERTED" if inv_of[sid] else "normal", (910, y + 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         yb = TOP + N * ROW_H + 10
         cv2.rectangle(img, (20, yb), (200, yb + 40), (40, 120, 40), -1)
         cv2.putText(img, "SAVE", (80, yb + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)

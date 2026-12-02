@@ -106,14 +106,30 @@ def load_map():
     return None
 
 
+def load_invert():
+    """servo_map.json 'invert': [joint 1..6 true/false]. True = the rocker sits on the servo's OTHER horn side,
+    so the joint turns the opposite way: angle, load and velocity are negated on read, the command on send."""
+    try:
+        import json
+        v = json.load(open(MAP_JSON)).get("invert", [])
+        inv = [bool(x) for x in v][:N] + [False] * max(0, N - len(v))
+        return inv if any(inv) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 class Link:
     def __init__(self, port, baud, raw=False):
         self.s = open_or_explain(port, baud, 0.2)
         self.buf = b""
         self.map = None if raw else load_map()          # controller joint j <- sketch ID map[j]
+        self.inv = None if raw else load_invert()       # controller joint j turns the other way
+        if self.inv and not self.map:
+            self.map = list(range(1, N + 1))
         if self.map:
-            print(f"[MAP] servo map active: " + "  ".join(f"joint {j + 1} = servo ID {m}"
-                                                       for j, m in enumerate(self.map)))
+            print(f"[MAP] servo map active: " + "  ".join(
+                f"joint {j + 1} = servo ID {m}" + (" (inverted)" if self.inv and self.inv[j] else "")
+                for j, m in enumerate(self.map)))
 
     def _remap_line(self, ln):
         tok = [t.strip() for t in ln.split(",")]
@@ -124,7 +140,20 @@ class Link:
             i += n
         if len(groups) != N:
             return ln
-        return ",".join(",".join(groups[m - 1]) for m in self.map)
+        out = []
+        for j, m in enumerate(self.map):
+            g = groups[m - 1]
+            if self.inv and self.inv[j] and g[0] != "ERR":
+                g = [self._neg(t) for t in g]
+            out.append(",".join(g))
+        return ",".join(out)
+
+    @staticmethod
+    def _neg(t):
+        try:
+            return repr(-float(t))
+        except ValueError:
+            return t
 
     def lines(self, secs):
         t_end = time.monotonic() + secs
@@ -147,7 +176,7 @@ class Link:
         if self.map:                                       # controller order -> sketch ID order
             out = [0.0] * N
             for j, m in enumerate(self.map):
-                out[m - 1] = q[j]
+                out[m - 1] = -q[j] if self.inv and self.inv[j] else q[j]
             q = out
         self.s.write((",".join(f"{v:.4f}" for v in q) + "\n").encode())
 
