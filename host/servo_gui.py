@@ -313,13 +313,12 @@ def main():
             else:
                 act = [math.degrees(x["pos"]) for x in f]
                 out = [i + 1 for i in range(N) if abs(act[i]) > LIM[i]]
-                if out:
-                    st["msg"] = f"cannot start: ID {out} outside the sketch limits (move by hand / re-zero)"
-                else:
-                    st["cmd"] = list(act); set_targets(act)
-                    st["sending"], st["msg"] = True, "sending: drag a slider or t = type a target; SPACE = stop"
-                    st["t_start"], st["heavy_n"] = time.monotonic(), 0
-                    print("[START] sending (targets = current angles)")
+                st["cmd"] = list(act); set_targets(act)
+                st["sending"], st["msg"] = True, "sending: drag a slider or t = type a target; SPACE = stop"
+                if out:     # no refusal: the ESP32 sketch itself clamps that joint to its +-limit
+                    st["msg"] = f"sending. NOTE ID {out} is past the ESP32 sketch clamp: it is pulled back to it"
+                st["t_start"], st["heavy_n"] = time.monotonic(), 0
+                print("[START] sending (targets = current angles)" + (f"  ID {out} past the sketch clamp" if out else ""))
         elif k == ord("h") and f is not None and all(x is not None for x in f):
             set_targets([math.degrees(x["pos"]) for x in f]); st["msg"] = "hold: targets = current angles"
         elif k == ord("r"):

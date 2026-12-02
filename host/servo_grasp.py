@@ -416,9 +416,9 @@ def teach(which, rd):
     if f is None or any(x is None for x in f):
         sys.exit("[TEACH] no complete feedback (ERR servo / no DC power?)")
     pose = [round(math.degrees(x["pos"]), 2) for x in f]
-    out = [i + 1 for i in range(N) if abs(pose[i]) > LIM[i]]
+    out = [i + 1 for i in range(N) if abs(pose[i]) > fw.LIMIT_DEG[i]]
     if out:
-        sys.exit(f"[TEACH] ID {out} outside the sketch limits; move it back first")
+        print(f"[TEACH] NOTE ID {out} is past the ESP32 sketch clamp (saved anyway)")
     p = {}
     if os.path.exists(POSES):
         try:
@@ -869,9 +869,9 @@ def main():
         if len(args) < 2 + N or args[1] not in ("open", "closed"):
             sys.exit("usage: servo_grasp.py pose open|closed DEG_ID1 .. DEG_ID6 [--poses=NAME]")
         vals = [round(float(v), 2) for v in args[2:2 + N]]
-        out = [i + 1 for i in range(N) if abs(vals[i]) > LIM[i]]
+        out = [i + 1 for i in range(N) if abs(vals[i]) > fw.LIMIT_DEG[i]]
         if out:
-            sys.exit(f"[POSE] ID {out} outside the sketch limits (+-{LIM.tolist()} deg)")
+            print(f"[POSE] NOTE ID {out} is past the ESP32 sketch clamp +-{fw.LIMIT_DEG} (saved anyway)")
         p = json.load(open(POSES)) if os.path.exists(POSES) else {}
         p[args[1]] = vals
         for k_, lab in (("limit", "max closed"), ("limit_open", "max open")):
