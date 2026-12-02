@@ -130,7 +130,7 @@ def wrap_safe_deg(k):
 
 
 class Link:
-    def __init__(self, port, baud, raw=False, clamp=True):
+    def __init__(self, port, baud, raw=False, clamp=False):
         self.clamp = clamp                              # False (servo_gui): no wrap limit on commands
         self.s = open_or_explain(port, baud, 0.2)
         self.buf = b""
