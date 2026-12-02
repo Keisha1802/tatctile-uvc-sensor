@@ -6,6 +6,7 @@
 #   host/esp_flash.sh scan       flash firmware/servo_id_scan_merged.bin (the ID / offset tool)
 #   host/esp_flash.sh term       serial terminal at 115200 (type commands, Enter; Ctrl+] = quit)
 #   host/esp_flash.sh restore    write firmware/lab_backup.bin back = the lab sketch exactly as before
+#   host/esp_flash.sh patched    write firmware/lab_patched.bin (lab sketch, zero_offset changed by patch_zero.py)
 #
 #   PORT=/dev/ttyUSB1 host/esp_flash.sh ...   if the board is not /dev/ttyUSB0
 # Close every program that uses the port first (servo_gui, servo_grasp, ...).
@@ -30,9 +31,13 @@ case "$1" in
     echo "[OK] scan tool flashed. Now:  host/esp_flash.sh term" ;;
   term)
     python3 -m serial.tools.miniterm --eol LF --raw --rts 0 --dtr 0 "$PORT" 115200 ;;   # RTS/DTR off: else the ESP32 is held in reset
+  patched)
+    if [ ! -s firmware/lab_patched.bin ]; then echo "[ERROR] no firmware/lab_patched.bin: run  ./run.sh --script=patch_zero.py"; exit 1; fi
+    $ESPT --chip esp32 --port "$PORT" --baud 460800 write_flash 0x0 firmware/lab_patched.bin
+    echo "[OK] lab sketch with the new zero flashed. Switch the servo DC power off / on." ;;
   restore)
     if [ ! -s "$BK" ]; then echo "[ERROR] no $BK"; exit 1; fi
     $ESPT --chip esp32 --port "$PORT" --baud 460800 write_flash 0x0 "$BK"
     echo "[OK] lab sketch restored." ;;
-  *) sed -n '2,13p' "$0"; exit 1 ;;
+  *) sed -n '2,14p' "$0"; exit 1 ;;
 esac
