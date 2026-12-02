@@ -118,6 +118,17 @@ def load_invert():
         return None
 
 
+TICK_DEG = 360.0 / 4095.0                               # the sketch: raw = zero + rad*4095/(2 pi)
+
+
+def wrap_safe_deg(k):
+    """(lo, hi) deg for sketch servo k (0-based) that keep its raw encoder inside 40..4055: a zero_offset near
+    0 / 4095 puts the encoder WRAP inside the +-LIMIT_DEG range. Past the wrap the feedback jumps 360 deg and
+    the sketch's 0..4095 constrain sends the servo the long way round = it spins by itself."""
+    z = ZERO_SKETCH[k]
+    return max(-LIMIT_DEG[k], (40 - z) * TICK_DEG), min(LIMIT_DEG[k], (4055 - z) * TICK_DEG)
+
+
 class Link:
     def __init__(self, port, baud, raw=False):
         self.s = open_or_explain(port, baud, 0.2)
@@ -140,8 +151,16 @@ class Link:
             i += n
         if len(groups) != N:
             return ln
+        for g in groups:                                   # a reading past the encoder wrap: +-360 deg back
+            if g[0] != "ERR":
+                try:
+                    r = float(g[0])
+                except ValueError:
+                    continue
+                if abs(r) > math.pi:
+                    g[0] = repr(r - math.copysign(4096.0 / 4095.0 * 2.0 * math.pi, r))
         out = []
-        for j, m in enumerate(self.map):
+        for j, m in enumerate(self.map or range(1, N + 1)):
             g = groups[m - 1]
             if self.inv and self.inv[j] and g[0] != "ERR":
                 g = [self._neg(t) for t in g]
@@ -162,7 +181,7 @@ class Link:
             *full, self.buf = self.buf.split(b"\n")
             for ln in full:
                 ln = ln.decode("utf-8", "replace").strip()
-                yield self._remap_line(ln) if self.map and ln[:1] not in ("", "[") else ln
+                yield self._remap_line(ln) if ln[:1] not in ("", "[") and ("," in ln) else ln
 
     def latest(self, secs=0.5):
         last = None
@@ -178,6 +197,10 @@ class Link:
             for j, m in enumerate(self.map):
                 out[m - 1] = -q[j] if self.inv and self.inv[j] else q[j]
             q = out
+        q = list(q)
+        for k in range(N):                                 # never command past a servo's encoder wrap
+            lo, hi = wrap_safe_deg(k)
+            q[k] = min(max(q[k], math.radians(lo)), math.radians(hi))
         self.s.write((",".join(f"{v:.4f}" for v in q) + "\n").encode())
 
 
