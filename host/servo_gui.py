@@ -17,6 +17,12 @@ Keys (click the window first):
   r      RESET: stop sending, reboot the ESP32 (EN pulse through the USB adapter), wait for
          its feedback, targets = current angles. The servos keep holding their position.
   q/ESC  quit (stops sending first)
+  MAX ENCODER / POSES (written to host/servo_grasp.json at once, what servo_grasp.py uses):
+  m      MAX CLOSED here: the current angle of every joint = the furthest it may close ("limit")
+  n      MAX OPEN here:   the current angle of every joint = the furthest it may open ("limit_open")
+  o / c  OPEN pose / CLOSED pose here (= servo_grasp.py teach open / closed)
+  u      sliders ignore the max limits (to find a NEW max) / back to clamped
+  The limits are drawn as red marks on each bar; the sliders stay inside them (1 deg margin).
 Safety: sending stops by itself when a servo reads ERR or the feedback stops (0.5 s), when
 |load| stays above the load limit for 0.3 s (e.g. a gripper squeezing the tactile sensor;
 ignored for 1 s after start, when torque switches on; slider 0 = off), or when a servo
@@ -75,6 +81,42 @@ def reset_esp(link):
         return False
 
 
+POSES = __import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)),
+                                   "servo_grasp.json")
+
+
+def load_poses():
+    try:
+        import json
+        return json.load(open(POSES))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_pose_key(key, vals):
+    """one key of servo_grasp.json ('limit', 'limit_open', 'open', 'closed') = vals (deg), atomic write"""
+    import json
+    import os
+    p = load_poses()
+    p[key] = [round(float(v), 2) for v in vals]
+    tmp = POSES + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(p, fh, indent=1)
+    os.replace(tmp, POSES)
+
+
+def lim_range(state, i):
+    """(lo, hi) a slider may go to: the sketch clamp, inside the max closed / max open (1 deg margin)"""
+    lo, hi = -LIM[i], LIM[i]
+    if state.get("use_lim", True):
+        a, b = state["lim_c"][i], state["lim_o"][i]
+        if a is not None and b is not None:
+            lo, hi = max(lo, min(a, b) + 1.0), min(hi, max(a, b) - 1.0)
+        elif a is not None:
+            lo, hi = (max(lo, a + 1.0), hi) if a < 0 else (lo, min(hi, a - 1.0))
+    return lo, hi
+
+
 def draw(state):
     W, H = 760, 74 + 46 * N + 22
     img = np.full((H, W, 3), (34, 28, 26), np.uint8)
@@ -100,6 +142,11 @@ def draw(state):
         cv2.circle(img, (sx(state["target"][i]), yb), 7, (60, 160, 240), 2)          # target
         if on:
             cv2.circle(img, (sx(state["cmd"][i]), yb), 4, (230, 160, 60), -1)        # command
+        for lv, lab in ((state["lim_c"][i], "C"), (state["lim_o"][i], "O")):      # max closed / max open
+            if lv is not None:
+                xx = sx(max(-fw.LIMIT_DEG[i], min(fw.LIMIT_DEG[i], lv)))
+                cv2.line(img, (xx, yb - 12), (xx, yb + 12), (60, 60, 230), 2)
+                cv2.putText(img, lab, (xx - 4, yb - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (60, 60, 230), 1, cv2.LINE_AA)
         if act is not None:
             cv2.circle(img, (sx(max(-fw.LIMIT_DEG[i], min(fw.LIMIT_DEG[i], act))), yb), 5, (120, 220, 120), -1)
         txt = (f"act {act:+6.1f}  tgt {state['target'][i]:+6.1f}" if act is not None else "ERR")
@@ -109,7 +156,9 @@ def draw(state):
             col = (90, 200, 90) if frac < 0.6 else (60, 190, 240) if frac < 0.9 else (60, 60, 230)
             cv2.rectangle(img, (535, y + 26), (535 + int(150 * frac), y + 34), col, -1)
             cv2.putText(img, f"{load:+.2f}Nm", (690, y + 34), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1, cv2.LINE_AA)
-    cv2.putText(img, "green = actual   orange ring = target   blue dot = sent now", (14, H - 8),
+    cv2.putText(img, "green = actual  orange = target  red C/O = max closed/open"
+                + ("" if state.get("use_lim", True) else "  (LIMITS IGNORED: u)")
+                + "   m max-closed  n max-open  o/c pose", (14, H - 8),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 150), 1, cv2.LINE_AA)
     return img
 
@@ -132,7 +181,9 @@ def main():
 
     f, _ = rd.get()
     cur = [math.degrees(x["pos"]) if x else 0.0 for x in (f or [None] * N)]
-    st = dict(sending=False, speed=10.0, load_lim=3.0, msg="", fb=f, t_start=0.0, heavy_n=0,
+    P0 = load_poses()
+    st = dict(sending=False, speed=10.0, load_lim=3.0, msg="", fb=f, t_start=0.0, heavy_n=0, use_lim=True,
+              lim_c=list(P0.get("limit") or [None] * N), lim_o=list(P0.get("limit_open") or [None] * N),
               target=[max(-LIM[i], min(LIM[i], cur[i])) for i in range(N)], cmd=list(cur))
 
     cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
@@ -143,7 +194,8 @@ def main():
 
     def set_targets(vals):
         for i in range(N):
-            v = max(-LIM[i], min(LIM[i], vals[i]))
+            lo, hi = lim_range(st, i)
+            v = max(lo, min(hi, vals[i])) if lo <= hi else vals[i]
             st["target"][i] = v
             cv2.setTrackbarPos(f"ID{i + 1} deg+{OFF}", WIN, int(round(v)) + OFF)
 
@@ -158,7 +210,9 @@ def main():
         st["fb"] = f
         now = time.monotonic()
         for i in range(N):
-            st["target"][i] = max(-LIM[i], min(LIM[i], cv2.getTrackbarPos(f"ID{i + 1} deg+{OFF}", WIN) - OFF))
+            lo, hi = lim_range(st, i)
+            v = cv2.getTrackbarPos(f"ID{i + 1} deg+{OFF}", WIN) - OFF
+            st["target"][i] = max(lo, min(hi, v)) if lo <= hi else max(-LIM[i], min(LIM[i], v))
         st["speed"] = max(1, cv2.getTrackbarPos("speed deg/s", WIN))
         st["load_lim"] = cv2.getTrackbarPos("load stop x0.1Nm", WIN) / 10.0      # 0 = off
 
@@ -229,6 +283,24 @@ def main():
             else:
                 st["msg"] = "reset: no (complete) feedback yet - check DC power / ERR servos"
             print("[RESET] " + st["msg"])
+        elif k in (ord("m"), ord("n"), ord("o"), ord("c")):
+            if f is None or any(x is None for x in f):
+                st["msg"] = "not saved: a servo reads ERR / no feedback"
+            else:
+                act = [math.degrees(x["pos"]) for x in f]
+                key = {ord("m"): "limit", ord("n"): "limit_open", ord("o"): "open", ord("c"): "closed"}[k]
+                save_pose_key(key, act)
+                if key == "limit":
+                    st["lim_c"] = [round(a, 2) for a in act]
+                elif key == "limit_open":
+                    st["lim_o"] = [round(a, 2) for a in act]
+                lab = {"limit": "MAX CLOSED", "limit_open": "MAX OPEN", "open": "OPEN pose", "closed": "CLOSED pose"}[key]
+                st["msg"] = f"{lab} saved: " + " ".join(f"ID{i + 1} {a:+.1f}" for i, a in enumerate(act))
+                print(f"[SAVE] {st['msg']} -> {POSES}")
+        elif k == ord("u"):
+            st["use_lim"] = not st["use_lim"]
+            st["msg"] = ("limits ON: sliders stay inside max closed / max open" if st["use_lim"]
+                         else "limits IGNORED: drive past the old max to find a new one, then m / n")
         elif k == ord("0"):
             set_targets([0.0] * N); st["msg"] = f"moving to the zero pose at {st['speed']:.0f} deg/s"
     cv2.destroyAllWindows()
