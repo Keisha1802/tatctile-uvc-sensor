@@ -12,6 +12,7 @@
 //   g <id>       wiggle servo <id>: +-60 steps (~5 deg) and back
 //   g all        wiggle each servo in turn
 //   t <id> 0|1   torque off / on
+//   i <old> <new>  give servo <old> the ID <new> (stored in the servo; refused if <new> is taken)
 // Nothing moves except with 'g'. Check nothing can be pinched before 'g'.
 #include <SCServo.h>
 
@@ -85,6 +86,21 @@ void setup() {
   Serial.println("commands: s | w | g <id> | g all | t <id> 0|1");
 }
 
+void setId(int oldId, int newId) {
+  if (newId < 0 || newId > 253) { Serial.println("[ID] IDs are 0..253"); return; }
+  if (st.Ping(oldId) == -1) { Serial.printf("[ID] no servo answers as ID %d\n", oldId); return; }
+  if (oldId != newId && st.Ping(newId) != -1) {
+    Serial.printf("[ID] ID %d is already used: give that servo a free ID first (e.g. i %d 200)\n", newId, newId);
+    return;
+  }
+  st.unLockEprom(oldId);
+  st.writeByte(oldId, SMS_STS_ID, newId);
+  delay(50);
+  st.LockEprom(newId);
+  Serial.printf("[ID] %d -> %d: %s\n", oldId, newId, st.Ping(newId) != -1 ? "OK" : "FAILED");
+  scan();
+}
+
 void loop() {
   if (!Serial.available()) return;
   String line = Serial.readStringUntil('\n');
@@ -99,5 +115,10 @@ void loop() {
     st.EnableTorque(id, on);
     Serial.printf("  ID %d torque %s\n", id, on ? "ON" : "OFF");
   }
-  else if (line.length()) Serial.println("commands: s | w | g <id> | g all | t <id> 0|1");
+  else if (line.startsWith("i ")) {
+    int sp = line.indexOf(' ', 2);
+    if (sp > 0) setId(line.substring(2, sp).toInt(), line.substring(sp + 1).toInt());
+    else Serial.println("usage: i <old> <new>");
+  }
+  else if (line.length()) Serial.println("commands: s | w | g <id> | g all | t <id> 0|1 | i <old> <new>");
 }
