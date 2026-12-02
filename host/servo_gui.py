@@ -20,7 +20,10 @@ Keys (click the window first):
   MAX ENCODER / POSES (written to host/servo_grasp.json at once, what servo_grasp.py uses):
   m      MAX CLOSED here: the current angle of every joint = the furthest it may close ("limit")
   n      MAX OPEN here:   the current angle of every joint = the furthest it may open ("limit_open")
-  o / c  OPEN pose / CLOSED pose here (= servo_grasp.py teach open / closed)
+  g      GRIP TYPE to edit: normal -> parallel -> 2f_parallel -> push (shown at the top right)
+  o / c  OPEN pose / CLOSED pose of that grip type = here (normal: servo_grasp.json,
+         others: servo_grasp_<type>.json, the files servo_grasp.py's GRIP buttons load)
+  a / z  go to that grip type's saved OPEN / CLOSED pose (slow, at the speed slider; SPACE first)
   u      max limits ON / OFF. Default OFF: sliders and typed targets go over the whole range
   t      TYPE A TARGET (deg), Enter = go, ESC = cancel, Backspace = delete:
            "3 45"            -> joint 3 to +45 deg
@@ -84,6 +87,7 @@ def reset_esp(link):
         return False
 
 
+GRIPS = ["normal", "parallel", "2f_parallel", "push"]
 POSES = __import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)),
                                    "servo_grasp.json")
 
@@ -96,16 +100,35 @@ def load_poses():
         return {}
 
 
-def save_pose_key(key, vals):
-    """one key of servo_grasp.json ('limit', 'limit_open', 'open', 'closed') = vals (deg), atomic write"""
+def grip_file(grip):
+    import os
+    return POSES if grip == "normal" else os.path.join(os.path.dirname(POSES), f"servo_grasp_{grip}.json")
+
+
+def load_grip(grip):
+    try:
+        import json
+        return json.load(open(grip_file(grip)))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_pose_key(key, vals, grip="normal"):
+    """one key ('limit', 'limit_open', 'open', 'closed') of a grip type's pose file = vals (deg), atomic write.
+    A new grip-type file gets the hand's limits copied from servo_grasp.json (as servo_grasp.py does)."""
     import json
     import os
-    p = load_poses()
+    path = grip_file(grip)
+    p = load_grip(grip)
+    if grip != "normal" and not p:
+        b = load_poses()
+        p = {k: b[k] for k in ("limit", "limit_open") if k in b}
     p[key] = [round(float(v), 2) for v in vals]
-    tmp = POSES + ".tmp"
+    tmp = path + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(p, fh, indent=1)
-    os.replace(tmp, POSES)
+    os.replace(tmp, path)
+    return path
 
 
 def lim_range(state, i):
@@ -129,6 +152,8 @@ def draw(state):
     cv2.putText(img, f"speed {state['speed']:.0f} deg/s   load stop "
                 + (f"{state['load_lim']:.1f} Nm" if state['load_lim'] > 0 else "OFF"),
                 (430, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1, cv2.LINE_AA)
+    cv2.putText(img, f"GRIP TYPE: {state.get('grip', 'normal')}  (g = next)", (430, 50),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (90, 220, 240), 1, cv2.LINE_AA)
     if state["msg"]:
         cv2.putText(img, state["msg"], (14, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (60, 190, 240), 1, cv2.LINE_AA)
     f = state["fb"]
@@ -185,7 +210,7 @@ def main():
     f, _ = rd.get()
     cur = [math.degrees(x["pos"]) if x else 0.0 for x in (f or [None] * N)]
     P0 = load_poses()
-    st = dict(sending=False, speed=10.0, load_lim=3.0, msg="", fb=f, t_start=0.0, heavy_n=0, use_lim=False, typing=None,
+    st = dict(sending=False, speed=10.0, load_lim=3.0, msg="", fb=f, t_start=0.0, heavy_n=0, use_lim=False, typing=None, grip="normal",
               lim_c=list(P0.get("limit") or [None] * N), lim_o=list(P0.get("limit_open") or [None] * N),
               target=[max(-LIM[i], min(LIM[i], cur[i])) for i in range(N)], cmd=list(cur))
 
@@ -321,14 +346,31 @@ def main():
             else:
                 act = [math.degrees(x["pos"]) for x in f]
                 key = {ord("m"): "limit", ord("n"): "limit_open", ord("o"): "open", ord("c"): "closed"}[k]
-                save_pose_key(key, act)
+                gr = st["grip"] if key in ("open", "closed") else "normal"
+                path = save_pose_key(key, act, gr)
                 if key == "limit":
                     st["lim_c"] = [round(a, 2) for a in act]
                 elif key == "limit_open":
                     st["lim_o"] = [round(a, 2) for a in act]
                 lab = {"limit": "MAX CLOSED", "limit_open": "MAX OPEN", "open": "OPEN pose", "closed": "CLOSED pose"}[key]
+                if key in ("open", "closed"):
+                    lab = f"{st['grip']} {lab}"
                 st["msg"] = f"{lab} saved: " + " ".join(f"ID{i + 1} {a:+.1f}" for i, a in enumerate(act))
-                print(f"[SAVE] {st['msg']} -> {POSES}")
+                print(f"[SAVE] {st['msg']} -> {path}")
+        elif k == ord("g"):
+            st["grip"] = GRIPS[(GRIPS.index(st["grip"]) + 1) % len(GRIPS)]
+            P_ = load_grip(st["grip"])
+            have = [x for x in ("open", "closed") if P_.get(x)]
+            st["msg"] = (f"editing grip type {st['grip']} (saved: {', '.join(have) or 'nothing yet'})"
+                         "  a/z = go to open/closed, o/c = save here")
+        elif k in (ord("a"), ord("z")):
+            which = "open" if k == ord("a") else "closed"
+            P_ = load_grip(st["grip"]).get(which)
+            if not P_:
+                st["msg"] = f"{st['grip']}: no {which} pose saved yet"
+            else:
+                set_targets([float(v) for v in P_])
+                st["msg"] = (f"-> {st['grip']} {which} pose" + ("" if st["sending"] else "   (press SPACE to send)"))
         elif k == ord("t"):
             st["typing"] = ""
         elif k == ord("u"):
