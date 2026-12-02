@@ -89,10 +89,42 @@ def parse(line):
     return out if len(out) == N else None
 
 
+MAP_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "servo_map.json")
+
+
+def load_map():
+    """servo_map.json (written by servo_map_gui.py): 'map' = [sketch ID of controller joint 1..6].
+    [1,2,3,4,5,6] = identity. Lets the servos be re-assigned to joints WITHOUT re-flashing / new IDs."""
+    try:
+        import json
+        m = [int(v) for v in json.load(open(MAP_JSON)).get("map", [])]
+        if sorted(m) == list(range(1, N + 1)):
+            return None if m == list(range(1, N + 1)) else m
+        print(f"[MAP] {MAP_JSON}: not a permutation of 1..{N} -> ignored")
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
 class Link:
-    def __init__(self, port, baud):
+    def __init__(self, port, baud, raw=False):
         self.s = open_or_explain(port, baud, 0.2)
         self.buf = b""
+        self.map = None if raw else load_map()          # controller joint j <- sketch ID map[j]
+        if self.map:
+            print(f"[MAP] servo map active: " + "  ".join(f"joint {j + 1} = servo ID {m}"
+                                                       for j, m in enumerate(self.map)))
+
+    def _remap_line(self, ln):
+        tok = [t.strip() for t in ln.split(",")]
+        groups, i = [], 0
+        while len(groups) < N and i < len(tok):
+            n = 2 if tok[i] == "ERR" else 3
+            groups.append(tok[i:i + n])
+            i += n
+        if len(groups) != N:
+            return ln
+        return ",".join(",".join(groups[m - 1]) for m in self.map)
 
     def lines(self, secs):
         t_end = time.monotonic() + secs
@@ -100,7 +132,8 @@ class Link:
             self.buf += self.s.read(4096)
             *full, self.buf = self.buf.split(b"\n")
             for ln in full:
-                yield ln.decode("utf-8", "replace").strip()
+                ln = ln.decode("utf-8", "replace").strip()
+                yield self._remap_line(ln) if self.map and ln[:1] not in ("", "[") else ln
 
     def latest(self, secs=0.5):
         last = None
@@ -111,6 +144,11 @@ class Link:
         return last
 
     def send(self, q):
+        if self.map:                                       # controller order -> sketch ID order
+            out = [0.0] * N
+            for j, m in enumerate(self.map):
+                out[m - 1] = q[j]
+            q = out
         self.s.write((",".join(f"{v:.4f}" for v in q) + "\n").encode())
 
 
@@ -384,7 +422,7 @@ def main():
     if not os.access(port, os.R_OK | os.W_OK):
         sys.exit(f"[ERROR] no permission for {port}:  sg dialout -c \"...\"  or log out/in once")
     print(f"[INFO] {port} @ {baud}")
-    link = Link(port, baud)
+    link = Link(port, baud, raw=True)                      # the tools show the servos' own IDs
     if not wait_ready(link):
         sys.exit("[ERROR] no feedback lines within 6 s: check the baud (sketch: 460800) and the DC power")
     mode = args[0] if args else "scan"

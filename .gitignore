@@ -20,3 +20,4 @@ host/servo_grasp_*.json
 host/grasp_logs/
 host/ml_data/
 host/wrist_cal.json
+host/servo_map.json
