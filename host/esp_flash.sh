@@ -29,7 +29,7 @@ case "$1" in
     $ESPT --chip esp32 --port "$PORT" --baud 460800 write_flash 0x0 firmware/servo_id_scan_merged.bin
     echo "[OK] scan tool flashed. Now:  host/esp_flash.sh term" ;;
   term)
-    python3 -m serial.tools.miniterm --eol LF --raw "$PORT" 115200 ;;
+    python3 -m serial.tools.miniterm --eol LF --raw --rts 0 --dtr 0 "$PORT" 115200 ;;   # RTS/DTR off: else the ESP32 is held in reset
   restore)
     if [ ! -s "$BK" ]; then echo "[ERROR] no $BK"; exit 1; fi
     $ESPT --chip esp32 --port "$PORT" --baud 460800 write_flash 0x0 "$BK"
