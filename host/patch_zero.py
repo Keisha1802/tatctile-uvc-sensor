@@ -88,10 +88,13 @@ def main():
         m = json.load(open(fw.MAP_JSON))
     except (OSError, ValueError):
         pass
-    shift = [int(round(float(x))) for x in m.get("enc_shift", [0] * N)][:N] + [0] * N
-    shift = shift[:N]
-    if not any(shift):
-        sys.exit("[PATCH] no enc_shift in servo_map.json: nothing to write into the sketch")
+    def vec(key):
+        v = [int(round(float(x))) for x in m.get(key, [0] * N)][:N] + [0] * N
+        return v[:N]
+    new_shift, done_shift = vec("enc_shift"), vec("enc_shift_patched")
+    shift = [new_shift[k] + done_shift[k] for k in range(N)]       # always patched from the ORIGINAL backup
+    if not any(new_shift):
+        sys.exit("[PATCH] no (new) enc_shift in servo_map.json: nothing to write into the sketch")
     if not os.path.exists(BK):
         sys.exit(f"[PATCH] no backup {BK}: host/esp_flash.sh backup (with the LAB sketch on the board) first")
     flash = bytearray(open(BK, "rb").read())
@@ -104,7 +107,7 @@ def main():
         if not (ok_c and ok_h):
             print(f"[PATCH] {label} @0x{off:x}: image check failed before patching (checksum {ok_c}, sha {ok_h}) - skipped")
             continue
-        hits = find_zero(img, segs, fw.ZERO_SKETCH)
+        hits = find_zero(img, segs, fw.ZERO_SKETCH_BUILT)
         if not hits:
             print(f"[PATCH] {label} @0x{off:x}: zero_offset[] not found")
             continue
@@ -127,6 +130,7 @@ def main():
     open(OUT, "wb").write(flash)
     m["enc_shift"] = [0] * N                          # the sketch has it now
     m["enc_shift_patched"] = shift
+    m["zero_sketch"] = new
     json.dump(m, open(fw.MAP_JSON, "w"), indent=1)
     print(f"[PATCH] wrote {OUT}; enc_shift in servo_map.json set to 0 (the sketch carries it now)")
     print("[PATCH] next:  host/esp_flash.sh patched   then switch the servo DC power off / on")

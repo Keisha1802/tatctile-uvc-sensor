@@ -39,7 +39,7 @@ N = 6
 # the sketch clamps every command: servos 1-3 to +-110 deg, servos 4-6 to +-120 deg
 LIMIT_DEG = [110, 110, 110, 120, 120, 120]
 # zero_offset[] currently in the sketch (raw encoder ticks 0..4095); --zero=a,b,c,d,e,f if changed
-ZERO_SKETCH = [2195, 2070, 2150, 3393, 1618, 2974]   # the lab sketch (read from its flash; ID5 patched 3712 -> 1618)
+ZERO_SKETCH = [2195, 2070, 2150, 3393, 3712, 2974]   # the lab sketch as built (read from its flash)
 
 
 def busy_exit(port, err):
@@ -90,6 +90,14 @@ def parse(line):
 
 
 MAP_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "servo_map.json")
+ZERO_SKETCH_BUILT = list(ZERO_SKETCH)
+try:                                                    # patch_zero.py changed the sketch's zeros
+    import json as _json
+    _z = _json.load(open(MAP_JSON)).get("zero_sketch")
+    if _z and len(_z) == N:
+        ZERO_SKETCH = [int(v) for v in _z]
+except (OSError, ValueError, TypeError):
+    pass
 
 
 def load_map():
