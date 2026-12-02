@@ -130,7 +130,8 @@ def wrap_safe_deg(k):
 
 
 class Link:
-    def __init__(self, port, baud, raw=False):
+    def __init__(self, port, baud, raw=False, clamp=True):
+        self.clamp = clamp                              # False (servo_gui): no wrap limit on commands
         self.s = open_or_explain(port, baud, 0.2)
         self.buf = b""
         self.map = None if raw else load_map()          # controller joint j <- sketch ID map[j]
@@ -198,7 +199,7 @@ class Link:
                 out[m - 1] = -q[j] if self.inv and self.inv[j] else q[j]
             q = out
         q = list(q)
-        for k in range(N):                                 # never command past a servo's encoder wrap
+        for k in range(N if self.clamp else 0):            # never command past a servo's encoder wrap
             lo, hi = wrap_safe_deg(k)
             q[k] = min(max(q[k], math.radians(lo)), math.radians(hi))
         self.s.write((",".join(f"{v:.4f}" for v in q) + "\n").encode())

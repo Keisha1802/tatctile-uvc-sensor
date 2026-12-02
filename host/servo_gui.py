@@ -45,7 +45,7 @@ import numpy as np
 import servo_fw as fw
 
 N = fw.N
-LIM = [l - 2 for l in fw.LIMIT_DEG]          # stay 2 deg inside the sketch clamp
+LIM = list(fw.LIMIT_DEG)                      # full range (only the ESP32 sketch clamps)
 TICK = 0.05                                    # 20 Hz command rate
 WIN = "Servo control (SPACE send on/off, h hold, 0 zero pose, r reset ESP32, q quit)"
 OFF = 130                                      # trackbar value = deg + OFF
@@ -201,7 +201,7 @@ def main():
             baud = int(a.split("=", 1)[1])
     port = port or fw.find_port()
     print(f"[INFO] {port} @ {baud}")
-    link = fw.Link(port, baud)
+    link = fw.Link(port, baud, clamp=False)   # no limits while setting servos
     if not fw.wait_ready(link):
         sys.exit("[ERROR] no feedback within 6 s (DC power on? sketch at 460800?)")
     rd = Reader(link); rd.start()
