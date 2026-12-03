@@ -1314,6 +1314,23 @@ def main():
     tact = None if no_tact else Tactile(opt(args, "udp", 9870, int))
     sensor = None
     emb_sock, emb_img = None, [None]
+
+    def _screen():
+        v_ = opt(args, "screen", "", str)
+        if v_:
+            w_, h_ = v_.lower().split("x")
+            return int(w_), int(h_)
+        try:
+            import subprocess
+            out_ = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=2).stdout
+            for ln_ in out_.splitlines():
+                if "*" in ln_:
+                    w_, h_ = ln_.split()[0].split("x")
+                    return int(w_), int(h_.split("_")[0])
+        except (OSError, ValueError, IndexError, Exception):   # noqa: BLE001
+            pass
+        return 1920, 1080
+    screen_wh = _screen()
     emb_w = opt(args, "embed-w", 640, int)               # px: width of the camera panel in the one window
     if tact:
         tact.start()
@@ -1327,7 +1344,7 @@ def main():
                 sensor_args = sensor_args + [f"--embed={emb_sock.getsockname()[1]}", f"--embed-w={emb_w}"]
             sensor = SensorProc([sensor_mode] + sensor_args, tact.sock.getsockname()[1])
     if sensor:
-        cv2.namedWindow(WIN)
+        cv2.namedWindow(WIN, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
         cv2.moveWindow(WIN, 0 if emb_sock is not None else 980, 40)
         note(f"[INFO] listening for tactile data on UDP {tact.sock.getsockname()[1]} (sensor with --udp)")
 
@@ -3479,7 +3496,7 @@ def main():
     t0 = time.monotonic()
     sending, t_start, heavy_n = False, 0.0, 0
     t_next = time.monotonic()
-    cv2.namedWindow(WIN)
+    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)   # scalable: fits the screen
     st["mouse3d"] = twin_view.Mouse3D(st["twin_view"])           # 3-D mouse: rotate / pan / zoom the twin hand
     st["pset"], st["psets"] = PSET[0], sorted(pose_sets(), key=lambda n: (n != "normal", n))
     if PSET[0] not in st["psets"]:
@@ -4381,12 +4398,35 @@ def main():
                     emb_img[0] = im_
             if emb_img[0] is not None:
                 e_ = emb_img[0]
-                sc_ = min(panel.shape[0] / e_.shape[0], emb_w / e_.shape[1])   # fits the height, <= --embed-w px
-                e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * sc_)), max(1, int(e_.shape[0] * sc_))),
-                                interpolation=cv2.INTER_AREA)
-                if e_.shape[0] < panel.shape[0]:
-                    e_ = np.vstack([e_, np.full((panel.shape[0] - e_.shape[0], e_.shape[1], 3), (34, 28, 26), np.uint8)])
-                panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), e_])
+                if twin_mode == "side":
+                    # SCREEN LAYOUT: [control panel | digital twin over the camera panel] - close to 16:9
+                    x0_ = st["mouse3d"].x_off
+                    tw_w = panel.shape[1] - x0_
+                    sc_ = tw_w / e_.shape[1]
+                    e_ = cv2.resize(e_, (tw_w, max(1, int(e_.shape[0] * sc_))), interpolation=cv2.INTER_AREA)
+                    th_ = st["twin_img"].shape[0]
+                    H_ = max(panel.shape[0], th_ + 6 + e_.shape[0])
+                    if panel.shape[0] < H_:
+                        panel = np.vstack([panel, np.full((H_ - panel.shape[0], panel.shape[1], 3), (34, 28, 26), np.uint8)])
+                    panel[th_:th_ + 6, x0_:] = (20, 16, 15)
+                    panel[th_ + 6:th_ + 6 + e_.shape[0], x0_:x0_ + tw_w] = e_
+                else:
+                    sc_ = min(panel.shape[0] / e_.shape[0], emb_w / e_.shape[1])
+                    e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * sc_)), max(1, int(e_.shape[0] * sc_))),
+                                    interpolation=cv2.INTER_AREA)
+                    if e_.shape[0] < panel.shape[0]:
+                        e_ = np.vstack([e_, np.full((panel.shape[0] - e_.shape[0], e_.shape[1], 3), (34, 28, 26), np.uint8)])
+                    panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), e_])
+        # FIT THE SCREEN: the window keeps the canvas' aspect and is sized to the screen (--screen=WxH)
+        if st.get("fit_shape") != panel.shape[:2]:
+            st["fit_shape"] = panel.shape[:2]
+            sw_, sh_ = screen_wh
+            sc_ = min(1.0, (sw_ - 20) / panel.shape[1], (sh_ - 90) / panel.shape[0])
+            try:
+                cv2.resizeWindow(WIN, int(panel.shape[1] * sc_), int(panel.shape[0] * sc_))
+                cv2.moveWindow(WIN, 0, 30)
+            except cv2.error:
+                pass
         if hros is not None and now - st.get("t_ros", 0.0) >= 1.0 / ros_hz:
             st["t_ros"] = now
             hros.publish(TS, twin_view.decode_grid)
