@@ -640,7 +640,9 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     SH = S.get("shape") or {}
     ut = (S.get("geom") or {}).get("u")
     # the fitted object in the middle only when asked (key b) and settled (HOLD, or confident) - no flicker
-    show_obj = obj and (S.get("mode") == "HOLD" or float(SH.get("conf") or 0.0) >= 0.6)
+    # (4 Dec 04:30: a big translucent slab drawn over the hand while still grasping, from ONE pad -> only in
+    # HOLD, with >= 2 pads on the object, as a light wireframe)
+    show_obj = obj and S.get("mode") == "HOLD" and int(SH.get("pads") or 0) >= 2
     if SH.get("valid") and SH.get("centre") is not None and ut and SH.get("r_mm") and show_obj:
         # the OBJECT AS RECOGNISED (object_shape.py): its shape and size from the finger angles + the gels
         oc = np.array(SH["centre"], float) * ut + np.array([0.0, 0.0, zoff])
@@ -670,26 +672,17 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
                 items.append((100.0 + float(d[0]), 2, q[0], colq, (max(1.8, 0.014 * cam.s), 1.0)))
                 if np.any(n3):
                     items.append((100.0 + float(d.mean()), 1, (q[0], q[1]), tuple(int(0.6 * c) for c in colq), 1))
-        elif kind_ in ("cylinder", "edge") and (SH.get("axis") is not None or A is not None):
+        elif kind_ in ("cylinder", "edge", "box", "sphere"):
+            # a LIGHT wireframe of the recognised object (no filled shapes over the hand), length kept to the
+            # part the pads can feel
             Ax = np.array(SH["axis"], float) if SH.get("axis") is not None else A
-            Ax = Ax / max(1e-6, float(np.linalg.norm(Ax)))
+            if Ax is not None:
+                Ax = Ax / max(1e-6, float(np.linalg.norm(Ax)))
             deg_ = float(Ti.get("deg") or 0.0) if Ti.get("valid") else 0.0
-            ocol = (235, 235, 235) if abs(deg_) <= 5 else (AMBER if abs(deg_) <= 15 else RED)
-            Lh = 0.5 * max(float(SH.get("length") or 0.0) * ut, 6.0 * r_, 0.9)
-            bq, bd = cam.proj(np.stack([oc - Lh * Ax, oc + Lh * Ax]))
-            dv = bq[1] - bq[0]
-            nv = np.array([-dv[1], dv[0]]) / max(1e-6, float(np.linalg.norm(dv)))
-            hw = max(2.0, r_ * cam.s)
-            poly = np.round(np.stack([bq[0] + hw * nv, bq[1] + hw * nv, bq[1] - hw * nv, bq[0] - hw * nv])).astype(np.int32)
-            items.append((float(bd.mean()), 7, poly, ocol, 0.45))
-            items.append((float(bd.mean()) + 0.01, 1, (bq[0], bq[1]), ocol, 1))       # the axis
-        elif kind_ == "box":
-            cub = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float) * r_ + oc
-            cq, cd = cam.proj(cub)
-            for i_ in range(8):
-                for j_ in range(i_ + 1, 8):
-                    if int(np.sum(np.abs(cub[i_] - cub[j_]) > 1e-9)) == 1:
-                        items.append((float(cd[i_] + cd[j_]) / 2, 1, (cq[i_], cq[j_]), ocol, 2))
+            ocol = (225, 225, 225) if abs(deg_) <= 5 else (AMBER if abs(deg_) <= 15 else RED)
+            Lh = 0.5 * min(max(float(SH.get("length") or 0.0) * ut, 2.0 * r_), 45.0 * ut)
+            _wire(cam, items, oc, r_, kind_ if (kind_ != "cylinder" and kind_ != "edge") or Ax is not None
+                  else "unknown", Ax, Lh, ocol)
         elif kind_ == "unknown":                              # not known: a dashed ring of the measured width
             _wire(cam, items, oc, r_, "unknown", None, 0.0, AMBER)
         else:
