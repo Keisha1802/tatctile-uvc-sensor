@@ -671,18 +671,22 @@ class ObjectShape:
         ll = {k: 0.0 for k in self.clp}
         weak = getattr(self, "_weak", False) or q_tot < 0.3
         if self._llr is not None and shape in ("cylinder", "sphere"):
-            ll["cylinder"] += 0.5 * self._llr
-            ll["sphere"] -= 0.5 * self._llr
+            ll["cylinder"] += 0.2 * self._llr
+            ll["sphere"] -= 0.2 * self._llr
         if weak:
             ll["unknown"] += 0.5                         # "can't tell" is the honest answer for this frame
         else:
-            ll[shape] += 0.6 * q_tot
+            ll[shape] += 0.2 * q_tot                      # (the old patch vote; the contact model decides)
         self._llr, self._weak = None, False
         # CONTACT MODEL (contact_model.py): each pad's imprint - principal curvature ratio (dome 1 / ridge 0),
-        # outline (spot / strip), plateau -> cylinder / sphere / box log-likelihoods (the main shape evidence)
+        # outline (spot / strip), plateau. ROBUST FUSION over the pads: each pad gives a class probability, the
+        # pads are AVERAGED weighted by how reliable their imprint is (deep, whole, not cut by the pad border)
+        # - one bad pad (a dome cut into a strip by the border, a shear-smeared blob) no longer vetoes the
+        # others the way a product of likelihoods did (4 Dec 03:42: a clear dome on ID2 -> 'box / unknown')
         R_cm = R_p if R_p is not None else (self.est or {}).get("r_mm") or 25.0
         cm_txt = []
-        cm_n = 0
+        cls3 = ("sphere", "cylinder", "box")
+        acc, wsum = {c: 0.0 for c in cls3}, 0.0
         for p in pads:
             g_ = grids.get(p["id"])
             if g_ is None:
@@ -692,19 +696,29 @@ class ObjectShape:
             lc = patch_ll(Pc, R_cm, self.G.pad_w, self.G.pad_h)
             if lc is None:
                 continue
-            m_ = max(lc.values())                        # relative: the best class of this pad = 0
-            for k_, v_ in lc.items():
-                ll[k_] += 0.3 * max(v_ - m_, -12.0)
-            ll["unknown"] += 0.3 * -2.0                  # a clear imprint makes 'can't tell' less likely
-            if Pc["wid"] >= 4.0 and Pc["len"] >= 4.0:   # a real 2-D imprint is not an edge / corner line
-                ll["edge"] += 0.3 * -4.0
-            cm_n += 1
+            m_ = max(lc.values())
+            ex = {c: math.exp(max(lc[c] - m_, -30.0)) for c in cls3}
+            z_ = sum(ex.values())
+            w_ = (float(np.clip(Pc["d"] / 0.15, 0.2, 1.0)) * (0.35 if Pc.get("cut") else 1.0)
+                  * (1.0 if Pc.get("ok_curv") else 0.5))
+            for c in cls3:
+                acc[c] += w_ * ex[c] / z_
+            wsum += w_
             cm_txt.append(f"ID{p['id']} {Pc['len']:.0f}x{Pc['wid']:.0f}mm"
-                          + (f" k{Pc['rho']:.2f}" if Pc.get("rho") is not None else "") + f" flat{Pc['flat']:.2f}")
+                          + (f" k{Pc['rho']:.2f}" if Pc.get("rho") is not None else "")
+                          + ("|cut" if Pc.get("cut") else "") + f" w{w_:.1f}")
+            if Pc["wid"] >= 4.0 and Pc["len"] >= 4.0:   # a real 2-D imprint is not an edge / corner line
+                ll["edge"] += -0.6
+        if wsum > 0:
+            strength = min(1.0, wsum)                   # little / poor imprint -> weak evidence
+            for c in cls3:
+                ll[c] += 0.8 * strength * math.log(acc[c] / wsum + 0.03)
+            ll["unknown"] += 0.8 * strength * math.log(0.25)   # 'can't tell' ~ no class above ~25 %
         # grasp cues: their TOTAL log-likelihood is the steady state of the decaying sum (x (1 - 0.93))
         cue_ll, cue_info = self.cues.evidence()
         if cm_txt:
-            cue_info = dict(cue_info, patch=" ".join(cm_txt) + " (k: dome 1 / ridge 0)")
+            cue_info = dict(cue_info, patch=" ".join(cm_txt) + " (k: dome 1 / ridge 0)  -> "
+                            + " ".join(f"{c} {100 * acc[c] / wsum:.0f}%" for c in cls3))
         for k_, v_ in cue_ll.items():
             ll[k_] += 0.07 * v_
         for k in self.clp:
