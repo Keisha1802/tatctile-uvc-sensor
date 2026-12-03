@@ -352,6 +352,7 @@ from wrist_torsion import WristTorsion
 import twin_view
 from load_estimator import LoadEstimator, LoadGrip
 from object_tilt import ObjectTilt
+from contact_model import SurfaceClasses
 from object_library import TouchLibrary
 from object_shape import ObjectShape, Geom as ShapeGeom
 from hand_model import HandModel, PALM_Z, PAD_W as CAD_PAD_W, PAD_H as CAD_PAD_H
@@ -3508,6 +3509,8 @@ def main():
     # that reaches HOLD is remembered under it and recognised from then on - no restart per object
     teach_names = [n_.strip() for n_ in str(opt(args, "teach", "ball,cylinder,box,valve", str)).split(",") if n_.strip()]
     teach_names = [""] + teach_names
+    st["shapeobj"].surf = SurfaceClasses(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs",
+                                                      "surface_classes.json"), log=note)
     # TOUCH MEMORY (object_library.py): grasps with --object=NAME teach, every grasp is compared with them
     st["shapeobj"].library = TouchLibrary(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs",
                                                        "object_library.json"), log=note)
@@ -3517,6 +3520,11 @@ def main():
         name_ = st.get("teach") or obj_name              # key l (in the GUI) or --object=NAME
         if sig_ and name_:
             so.library.add(name_, sig_)
+        if name_ and so.surf is not None and so.surf_vecs:      # teach the SURFACE classes (ball / cylinder / box)
+            c_ = so.surf.add(name_, so.surf_vecs)
+            if c_:
+                note(f"[SHAPE] taught: '{name_}' = {c_} ({len(so.surf_vecs)} pad imprints"
+                     + ("; classes ready" if so.surf.ready() else "; teach at least 2 classes") + ")")
         d_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs")
         os.makedirs(d_, exist_ok=True)
         pth = so.save_memory(os.path.join(d_, time.strftime("recon_%Y%m%d_%H%M%S.ply")))

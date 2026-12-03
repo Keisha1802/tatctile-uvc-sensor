@@ -52,7 +52,7 @@ import os
 
 import numpy as np
 
-from contact_model import patch_ll, patch_size
+from contact_model import patch_ll, patch_size, surf_vec
 from grasp_cues import GraspCues
 from object_library import MATCH
 
@@ -291,6 +291,7 @@ class ObjectShape:
         self.G, self.log, self.tau = geom or Geom(), log, tau
         self.on_release = None                           # callback(self) when a grasp ends (save the memory)
         self.library = None                              # object_library.TouchLibrary: recognise known objects
+        self.surf = None                                 # contact_model.SurfaceClasses: learned surface classes
         self.samples = []
         self.load()
         self.reset()
@@ -452,6 +453,7 @@ class ObjectShape:
         self.mem = {}                                    # voxel -> [p_sum(3), n_sum(3), w_sum, count, fid, t_last]
         self.cues = GraspCues()
         self.sig_sum, self.sig_n = {}, 0                 # touch signature of this grasp (HOLD frames)
+        self.surf_vecs = []                              # this grasp's pad imprint features (HOLD) for teaching
         self._pad_last = {}                              # finger id -> pad centre at the last carving
         self._pad_prev = {}                              # finger id -> pad centre in the previous frame
         self._carve_err = False
@@ -702,7 +704,12 @@ class ObjectShape:
                 continue
             g_ = np.asarray(g_, np.float32)
             Pc = patch_size(g_, self.G.pad_w / g_.shape[1], self.G.pad_h / g_.shape[0])
-            lc = patch_ll(Pc, R_cm, self.G.pad_w, self.G.pad_h)
+            # learned from YOUR taught grasps when available (key l), else the fixed contact model
+            lc = self.surf.ll(Pc) if self.surf is not None and Pc is not None else None
+            if lc is None:
+                lc = patch_ll(Pc, R_cm, self.G.pad_w, self.G.pad_h)
+            if Pc is not None and S.get("mode") == "HOLD":
+                self.surf_vecs.append(surf_vec(Pc))
             if lc is None:
                 continue
             m_ = max(lc.values())                        # relative: the best class of this pad = 0

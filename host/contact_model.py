@@ -112,3 +112,75 @@ def patch_ll(P, R=None, pad_w=25.0, pad_h=32.0):
     ll["sphere"] += -0.5 * (curved / 0.12) ** 2
     ll["cylinder"] += -0.5 * (curved / 0.12) ** 2
     return ll
+
+
+# ---------------------------------------------------------------------------------------------------------
+# SURFACE CLASSES LEARNED FROM YOUR OWN GRASPS (one-go calibration). The fixed thresholds above were set on
+# simulated imprints; on the real gel a ball and a cylinder both sat near them (4 Dec: all sphere / all
+# cylinder). Teaching (servo_grasp key l: ball / cylinder / box) stores every pad's imprint features of the
+# taught grasps; from then on each pad is classified by a Gaussian naive Bayes on THESE real features.
+import json as _json
+import os as _os
+
+SURF_FEATS = ("k", "log_aspect", "bend", "area", "flat", "cut")
+NAME_CLASS = {"ball": "sphere", "sphere": "sphere", "bola": "sphere", "egg": "sphere", "fruit": "sphere",
+              "cylinder": "cylinder", "bottle": "cylinder", "botol": "cylinder", "can": "cylinder",
+              "pipe": "cylinder", "pen": "cylinder", "handle": "cylinder", "box": "box", "cube": "box"}
+
+
+def surf_vec(P):
+    return [P["rho"] if P.get("rho") is not None else 0.5, math.log(max(1.0, P["aspect"])),
+            P["bend"] if P.get("bend") is not None else 0.5, P["area_frac"], P["flat"],
+            1.0 if P.get("touches") else 0.0]
+
+
+class SurfaceClasses:
+    FLOOR = dict(k=0.08, log_aspect=0.1, bend=0.08, area=0.03, flat=0.04, cut=0.25)
+
+    def __init__(self, path, log=print):
+        self.path, self.log = path, log
+        self.data = {}                                   # class -> [feature vectors (one per pad per frame)]
+        try:
+            self.data = {k: [list(map(float, v)) for v in vs] for k, vs in _json.load(open(path)).get("data", {}).items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        self._fit()
+
+    def _fit(self):
+        self.model = {}
+        for c, vs in self.data.items():
+            if len(vs) >= 8:
+                A = np.array(vs, float)
+                sd = np.maximum(A.std(0), [self.FLOOR[f] for f in SURF_FEATS])
+                self.model[c] = (A.mean(0), sd)
+        if len(self.model) >= 2:
+            self.log("[SHAPE] surface classes learned from your grasps: "
+                     + "  ".join(f"{c} ({len(self.data[c])} pad imprints, k {self.model[c][0][0]:.2f}, "
+                                 f"aspect {math.exp(self.model[c][0][1]):.1f})" for c in sorted(self.model)))
+
+    def ready(self):
+        return len(self.model) >= 2
+
+    def add(self, name, vecs):
+        c = NAME_CLASS.get(str(name).lower())
+        if c is None or not vecs:
+            return None
+        self.data.setdefault(c, []).extend([list(map(float, v)) for v in vecs][-60:])
+        self.data[c] = self.data[c][-600:]
+        try:
+            _os.makedirs(_os.path.dirname(self.path), exist_ok=True)
+            _json.dump(dict(feats=SURF_FEATS, data=self.data), open(self.path, "w"))
+        except OSError:
+            pass
+        self._fit()
+        return c
+
+    def ll(self, P):
+        """learned per-class log-likelihood of one pad's imprint, or None until >= 2 classes are taught"""
+        if not self.ready() or P is None:
+            return None
+        v = np.array(surf_vec(P), float)
+        out = {c: float(-0.5 * (((v - mu) / sd) ** 2).sum() - np.log(sd).sum()) for c, (mu, sd) in self.model.items()}
+        for c in ("sphere", "cylinder", "box"):
+            out.setdefault(c, min(out.values()) - 6.0)   # an untaught class: unlikely, not impossible
+        return out
