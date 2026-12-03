@@ -4278,7 +4278,9 @@ def main():
         gall_ = {}
         for g in (fingers if perc else []):                  # every touching pad's gel map (shape + size)
             gl_ = g.get("grid_last")
-            if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 0.5 and not g.get("offpad"):
+            # every touching pad's gel goes to the shape (OFF-PAD is a CONTROL flag - with a high depth-ref it
+            # marks pads that do touch the object, 4 Dec 03:13: ID2 / ID3 excluded -> 'pad edges only')
+            if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 0.5:
                 gall_[g["id"]] = to_pad_(g["id"], twin_view.decode_grid(gl_[0]))
         ti_ = st["tiltinfo"]
         # the CAD pads are fed to the tilt fusion too (it reads f["cad"]); the shape uses its own patch axes

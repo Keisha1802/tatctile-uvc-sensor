@@ -505,7 +505,7 @@ class ObjectShape:
         self.t_last = now
         # GRASP CUES (finger positions + PID contact growth + contact place on each pad + grip type)
         if learn:
-            self.cues.add(now, [p for p in pads if not p.get("offpad")], self.G, S.get("grip"))
+            self.cues.add(now, pads, self.G, S.get("grip"))
         P, N = self._pads3d(pads)
         locs = [p["loc"] for p in pads if p["loc"] and not p["loc"].get("cut")]   # whole patches only
         votes = {"line": 0.0, "point": 0.0, "flat": 0.0}
@@ -682,7 +682,7 @@ class ObjectShape:
         cm_txt = []
         for p in pads:
             g_ = grids.get(p["id"])
-            if g_ is None or p.get("offpad"):
+            if g_ is None:
                 continue
             g_ = np.asarray(g_, np.float32)
             Pc = patch_size(g_, self.G.pad_w / g_.shape[1], self.G.pad_h / g_.shape[0])

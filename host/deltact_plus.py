@@ -509,14 +509,15 @@ def remove_rigid(flow, mask=None, inner=0.95, affine=True, iters=3, taper=True):
 DEPTH_PAD = 24                                           # px of replicated flow around the window
 
 
-def depth_from_flow(est, flow, mask=None, rigid=True, pad=DEPTH_PAD):
+def depth_from_flow(est, flow, mask=None, rigid=True, pad=DEPTH_PAD, affine=False):
     """Density depth WITHOUT border artefacts, from the UNMASKED flow (not tapered by the window mask):
-      - the global motion of the whole image (remove_rigid, robust affine fit on the window interior);
+      - the global SHIFT + TURN of the whole image (remove_rigid; affine=True also removes stretch / zoom, but a
+        broad contact over most of the pad IS a stretch -> it erased real contacts (4 Dec 03:13): off by default);
       - the window border: grid points moving inward leave a density DEFICIT along the border (nothing comes
         in from outside the image), and a flow tapered to 0 by the mask fakes a gradient there -> a false
         'contact' band along the pad edge (4 Dec 2026). The flow is padded with its own edge values.
     est = DepthEstimator / GpuDepthEstimator. The caller multiplies the depth by the mask afterwards."""
-    fl = remove_rigid(flow, mask, taper=False) if rigid else np.asarray(flow, np.float32)
+    fl = remove_rigid(flow, mask, taper=False, affine=affine) if rigid else np.asarray(flow, np.float32)
     if pad > 0:
         fl = cv2.copyMakeBorder(np.ascontiguousarray(fl, np.float32), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
     b = getattr(est, "baseline", None)
