@@ -52,8 +52,18 @@ def patch_size(g, cell_w, cell_h, rel=0.3, d_min=0.03):
     th = 0.5 * math.atan2(2 * cxy, cxx - cyy)
     L, W = 3.6 * math.sqrt(l1), 3.6 * math.sqrt(l2)
     on_border = (m[0].any() or m[-1].any()) if abs(math.sin(th)) > 0.7 else (m[:, 0].any() or m[:, -1].any())
-    P = dict(len=L, wid=W, aspect=L / max(W, 1e-6), d=peak, area_frac=float(m.mean()),
+    # the ends of the patch along its long axis: does each reach the pad border? (a line across the pad does)
+    bmask = np.zeros_like(m)
+    bmask[0], bmask[-1], bmask[:, 0], bmask[:, -1] = True, True, True, True
+    proj = (X - mx) * math.cos(th) + (Y - my) * math.sin(th)
+    tol = 1.5 * max(cell_w, cell_h)
+    bm = bmask[ys, xs]
+    end_lo, end_hi = bool(bm[proj <= proj.min() + tol].any()), bool(bm[proj >= proj.max() - tol].any())
+    crossing = end_lo and end_hi and L > 0.6 * min(rows * cell_h, cols * cell_w) and L / max(W, 1e-6) > 1.6
+    cut = bool(bm.any()) and not crossing
+    P = dict(len=L, wid=W, aspect=L / max(W, 1e-6), d=peak, area_frac=float(m.mean()), npx=int(m.sum()),
              flat=float(g[m].mean()) / peak, touches=bool(on_border), theta=math.degrees(th), cx=mx, cy=my,
+             crossing=bool(crossing), cut=cut, ends_inside=int(not end_lo) + int(not end_hi),
              rho=None, kbig=None, bend=None, ok_curv=False)
     # PRINCIPAL CURVATURES: weighted least-squares quadric over the patch (cells >= rel x peak)
     # the fit uses the patch AND its falloff (>= 10 % of the peak): a thin strip has only 2-3 cells across
@@ -82,6 +92,32 @@ def patch_size(g, cell_w, cell_h, rel=0.3, d_min=0.03):
         except np.linalg.LinAlgError:
             pass
     return P
+
+
+def moment_ll(P, pad_w=25.0, pad_h=32.0):
+    """THE DEFAULT (4 Dec 04:07): the contact pixels' INERTIA ELLIPSE - what you see in the depth panel.
+    The live pixels (depth >= 30 % of the peak) give second moments; their eigenvalues l1 >= l2 give the
+    ellipse's axes, aspect = sqrt(l1 / l2):
+      ball      a round spot:      aspect < ~1.5, closed inside the pad
+      cylinder  a line / strip:    aspect > ~2.2, or a line crossing the pad from border to border
+      box face  a large plateau:   >= 30 % of the pad, flat (mean / peak > 0.70)
+    A patch cut by the pad border (a corner) only says little -> the caller gives it a low weight.
+    The curvature ratio k is NOT used here (on the real gel it scattered between ball and cylinder)."""
+    if P is None:
+        return None
+    la = math.log(max(P["aspect"], 1.0))
+    l_round, l_line = math.log(1.5), math.log(2.2)
+    ll = {}
+    ll["sphere"] = -0.5 * (max(0.0, la - l_round) / 0.15) ** 2 - (2.0 if P.get("crossing") else 0.0)
+    ll["cylinder"] = -0.5 * (max(0.0, l_line - la) / 0.15) ** 2 if not P.get("crossing") else 0.0
+    # a plateau is flat in BOTH directions: a line along a ridge is 'flat' too, so only a non-elongated patch
+    blob = la < math.log(1.8)
+    plateau = blob and P["flat"] > 0.70 and P["area_frac"] > 0.25
+    ll["box"] = (0.0 if plateau else -0.5 * (max(0.0, 0.70 - P["flat"]) / 0.04) ** 2
+                 - 0.5 * (max(0.0, 0.25 - P["area_frac"]) / 0.08) ** 2 - (0.0 if blob else 3.0))
+    if blob and P["flat"] > 0.68:                          # a flat blob is not a dome
+        ll["sphere"] -= 0.5 * ((P["flat"] - 0.68) / 0.03) ** 2
+    return ll
 
 
 def patch_ll(P, R=None, pad_w=25.0, pad_h=32.0):

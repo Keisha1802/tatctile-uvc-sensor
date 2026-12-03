@@ -52,7 +52,7 @@ import os
 
 import numpy as np
 
-from contact_model import patch_ll, patch_size, surf_vec
+from contact_model import moment_ll, patch_ll, patch_size, surf_vec
 from grasp_cues import GraspCues
 from object_library import MATCH
 
@@ -494,7 +494,11 @@ class ObjectShape:
                 self.G.ref[f["id"]] = (f["open_deg"], f["closed_deg"])
         pads = []
         for k, f in enumerate(fingers):
-            if not f.get("contact") or f.get("flex_deg") is None:
+            g_f = grids.get(f["id"])
+            shows = g_f is not None and float(np.max(g_f)) >= 0.05 if g_f is not None and np.size(g_f) else False
+            # the gel's imprint counts even when the grasp's contact flag is off (its depth is TARED: the
+            # imprint at the start of the squeeze is subtracted; 4 Dec 04:07 ID1 'depth 0.01' with a clear blob)
+            if not (f.get("contact") or shows) or f.get("flex_deg") is None:
                 continue
             loc = local_shape(grids.get(f["id"]), self.G.pad_w, self.G.pad_h)
             cx_mm = float(np.clip(f.get("cx") or 0.0, -1, 1)) * self.G.pad_w / 2.0
@@ -707,7 +711,9 @@ class ObjectShape:
             # learned from YOUR taught grasps when available (key l), else the fixed contact model
             lc = self.surf.ll(Pc) if self.surf is not None and Pc is not None else None
             if lc is None:
-                lc = patch_ll(Pc, R_cm, self.G.pad_w, self.G.pad_h)
+                lc = moment_ll(Pc, self.G.pad_w, self.G.pad_h)   # contact-pixel inertia ellipse (default)
+            if lc is not None and Pc.get("cut"):          # a corner of the imprint: little information
+                lc = {k_: 0.35 * v_ for k_, v_ in lc.items()}
             if Pc is not None and S.get("mode") == "HOLD":
                 self.surf_vecs.append(surf_vec(Pc))
             if lc is None:

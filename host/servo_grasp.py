@@ -3510,7 +3510,7 @@ def main():
     teach_names = [n_.strip() for n_ in str(opt(args, "teach", "ball,cylinder,box,valve", str)).split(",") if n_.strip()]
     teach_names = [""] + teach_names
     st["shapeobj"].surf = SurfaceClasses(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs",
-                                                      "surface_classes.json"), log=note)
+                                                      "surface_classes_v2.json"), log=note)   # v2: panel depth (04:07)
     # TOUCH MEMORY (object_library.py): grasps with --object=NAME teach, every grasp is compared with them
     st["shapeobj"].library = TouchLibrary(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs",
                                                        "object_library.json"), log=note)
@@ -4307,7 +4307,7 @@ def main():
             gl_ = g.get("grid_last")
             # every touching pad's gel goes to the shape (OFF-PAD is a CONTROL flag - with a high depth-ref it
             # marks pads that do touch the object, 4 Dec 03:13: ID2 / ID3 excluded -> 'pad edges only')
-            if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 0.5:
+            if g["fresh"] and gl_ and time.monotonic() - gl_[1] < 0.5:     # every fresh gel map (shape decides)
                 gall_[g["id"]] = to_pad_(g["id"], twin_view.decode_grid(gl_[0]))
         ti_ = st["tiltinfo"]
         # the CAD pads are fed to the tilt fusion too (it reads f["cad"]); the shape uses its own patch axes

@@ -66,8 +66,8 @@ from run_sensor_fast import dp, SlipLogger, make_slip_grid, slip_features
 FOCAL_AT_1080 = 1426.0
 DIST = (-0.60, -0.21, 0.0, 0.0, 0.0)
 ROI_THRESH = 104
-# SHAPE-ONLY clean depth in the UDP grid ('--no-shape-clean' = the control depth as before; '--shape-hz=N')
-SHAPE_CLEAN = "--no-shape-clean" not in sys.argv
+# SHAPE-ONLY clean depth in the UDP grid ('--shape-clean' to use it; default = the depth shown in the panel)
+SHAPE_CLEAN = "--shape-clean" in sys.argv   # default OFF (4 Dec 04:07): the shape uses the depth you see in the panel
 SHAPE_HZ = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--shape-hz=")), 4.0)
 
 # ─── display theme (BGR) ───
