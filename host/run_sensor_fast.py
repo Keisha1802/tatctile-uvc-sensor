@@ -1495,9 +1495,9 @@ def _depth_worker(in_q, out_q, cfg, cw, ch, flow_method, refine_on=True, n_threa
             continue
         t0 = time.perf_counter()
         flow, wmask = frame_msg[2], frame_msg[3]
-        # same steps as deltact_plus TactileSensor: unmasked flow, global motion + window border removed
-        depth = dp.depth_from_flow(dest, flow, None if wmask is None else wmask.astype(np.float32),
-                                   rigid=getattr(cfg, "depth_rigid_remove", True))
+        if getattr(cfg, "depth_rigid_remove", True):
+            flow = dp.remove_rigid(flow, None if wmask is None else wmask.astype(np.float32))
+        depth = dest.compute(flow)               # same steps as deltact_plus TactileSensor
         if wmask is not None:
             depth = depth * wmask.astype(np.float32)
         if cfg.depth_min > 0:
@@ -2569,7 +2569,7 @@ def main():
                 _fm = sensor.undist.fold_mask
                 if _fm is not None:
                     _wm = (_fm.astype(np.float32) if _wm is None else _wm * _fm)
-                dworker.submit(seq, res.get("flow_depth", res["flow"]),
+                dworker.submit(seq, res["flow"],
                                None if _wm is None else _wm.astype(np.float16))
                 if tick % TB_POLL == 1:
                     dworker.set_cfg(cfg)            # so trackbars depth_min/open etc. follow
