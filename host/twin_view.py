@@ -416,10 +416,66 @@ def _box_items(cam, items, C8, col, light=np.array([0.3, -0.5, 0.8])):
                       tuple(int(c * sh) for c in col)))
 
 
-def _cad_finger(cam, items, cad, U, Z0, col):
+def _mesh_tris(img, cam, tris, cols, light=np.array([0.35, -0.45, 0.82])):
+    """the CAD mesh: triangles (n x 3 x 3, twin units) with one BGR colour each, flat shaded, two-sided,
+    painter-sorted; drawn in depth chunks with one fillPoly per colour shade (fast enough for ~10k)"""
+    if len(tris) == 0:
+        return
+    q, d = cam.proj(tris.reshape(-1, 3))
+    q = q.reshape(-1, 3, 2)
+    d = d.reshape(-1, 3).mean(1)
+    nrm = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+    lt = light / np.linalg.norm(light)
+    sh = 0.45 + 0.55 * np.abs(nrm @ lt)
+    shq = np.round(sh * 6).astype(int)                      # 7 shade levels -> few colours per chunk
+    order = np.argsort(d)
+    qi = np.round(q).astype(np.int32)
+    for c0 in range(0, len(order), 400):
+        ch = order[c0:c0 + 400]
+        keys = {}
+        for i in ch:
+            keys.setdefault((cols[i], shq[i]), []).append(qi[i])
+        for (cc, sq), polys in keys.items():
+            f_ = sq / 6.0
+            cv2.fillPoly(img, polys, (int(cc[0] * f_), int(cc[1] * f_), int(cc[2] * f_)), cv2.LINE_8)
+
+
+def _draw_mesh_hand(img, cam, S, U, Z0, layout):
+    """the real DG6 (STEP mesh): palm + every finger posed by the linkage (crank, driver, rocker, adaptive,
+    proximal, parallel, fingertip) and its rotation joint. False when no mesh file."""
+    import hand_model as HMd
+    if not HMd.load_mesh():
+        return False
+    tris, cols = [], []
+    pm = HMd.palm_mesh()
+    if pm is not None:
+        tris.append(pm)
+        cols += [HMd.GROUP_COL["palm"]] * len(pm)
+    for k, f in enumerate(S.get("fingers") or []):
+        cad = f.get("cad") or {}
+        if cad.get("dcrank") is None:
+            continue
+        fc = FCOL[k % 3] if f.get("flex_deg") is not None else RED
+        for g, T in HMd.finger_mesh(cad["dcrank"], layout[k % len(layout)], f.get("rot_deg") or 0.0):
+            tris.append(T)
+            c_ = HMd.GROUP_COL.get(g) or (fc if g == "proximal" else tuple(int(0.75 * c) for c in fc))
+            cols += [c_] * len(T)
+    if not tris:
+        return False
+    A = np.vstack(tris) * U + np.array([0.0, 0.0, Z0])
+    _mesh_tris(img, cam, A, cols)
+    return True
+
+
+def _cad_finger(cam, items, cad, U, Z0, col, boxes=True):
     """the real DG6 finger: base block, crank / driver / rocker / adaptive / proximal / parallel / anchor
-    links (at their real width), fingertip block. Returns (pad centre, n, across, up) in twin units."""
+    links (at their real width), fingertip block. Returns (pad centre, n, across, up) in twin units.
+    boxes=False: the CAD mesh is drawn already -> only the pad pose."""
     T = lambda p_: np.asarray(p_, float) * U + np.array([0.0, 0.0, Z0])
+    if not boxes:
+        pc_, n_, u_, v_ = cad["pad"]
+        return T(pc_), np.asarray(n_, float), np.asarray(u_, float), np.asarray(v_, float)
     _box_items(cam, items, [T(c) for c in cad["base"]], (70, 66, 62))
     P = {k: T(v) for k, v in cad["pts"].items()}
     dark = tuple(int(0.55 * c) for c in col)
@@ -443,11 +499,11 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     cv2.rectangle(img, (x0, y0), (x0 + w, y0 + h), PANEL, -1)
     GM = S.get("geom") or {}
     CAD = bool(GM.get("model"))                                       # the real DG6 linkage (hand_model.py)
-    s3 = min(w / 3.1, h / 2.05) * float(np.clip(zoom, 0.3, 6.0)) * (0.62 if CAD else 1.0)
+    s3 = min(w / 3.1, h / 2.05) * float(np.clip(zoom, 0.3, 6.0)) * (0.85 if CAD else 1.0)
     cam = Cam3(yaw, pitch, s3, x0 + w / 2.0 + pan[0], y0 + 0.5 * h + pan[1])
     SH0, ut0 = S.get("shape") or {}, GM.get("u")
     zoff = float(GM.get("z0", 0.12))
-    look = np.array([0.0, 0.0, 1.45 if CAD else 0.62])
+    look = np.array([0.0, 0.0, 1.35 if CAD else 0.62])
     if cloud and SH0.get("valid") and SH0.get("centre") is not None and ut0:
         look = np.array(SH0["centre"], float) * ut0 + np.array([0.0, 0.0, zoff])   # centred on the object
     off = cam.proj(look)[0] - cam.proj(np.zeros(3))[0]
@@ -464,12 +520,14 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     TP = {int(k_): v_ for k_, v_ in (Ti.get("pads") or {}).items()}
     TZ = {int(k_): v_ for k_, v_ in (Ti.get("zero") or {}).items()}
     ax_now, ax_ref = [], []                                   # object axis in 3-D, from each pad
+    MESH = bool(CAD and (S.get("view_mesh", True)) and _draw_mesh_hand(img, cam, S, ut0, zoff, layout))
     # palm: a disc (always below everything)
-    ang = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+    ang = np.linspace(0, 2 * np.pi, 48, endpoint=False) if not MESH else np.zeros(0)
     rim = np.stack([1.05 * np.cos(ang), 1.05 * np.sin(ang), np.zeros_like(ang)], 1)
-    pr, _ = cam.proj(rim)
-    cv2.fillPoly(img, [np.round(pr).astype(np.int32)], (58, 52, 48), cv2.LINE_AA)
-    cv2.polylines(img, [np.round(pr).astype(np.int32)], True, GRID, 1, cv2.LINE_AA)
+    if not MESH:
+        pr, _ = cam.proj(rim)
+        cv2.fillPoly(img, [np.round(pr).astype(np.int32)], (58, 52, 48), cv2.LINE_AA)
+        cv2.polylines(img, [np.round(pr).astype(np.int32)], True, GRID, 1, cv2.LINE_AA)
     c0p, _ = cam.proj(np.zeros(3))
     cv2.circle(img, (int(c0p[0]), int(c0p[1])), 2, GRID, -1)
     Wd = S.get("wrist") or {}
@@ -488,7 +546,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
         g, measured = touch_grid(f)
         est_any |= (not measured) and bool(f.get("contact"))
         if CAD and f.get("cad"):
-            pc, pn, au, av = _cad_finger(cam, items, f["cad"], ut0, zoff, col)
+            pc, pn, au, av = _cad_finger(cam, items, f["cad"], ut0, zoff, col, boxes=not MESH)
             hu, hv = 0.5 * GM.get("pad_w", 25.0) * ut0, 0.5 * GM.get("pad_h", 32.0) * ut0
             if "swap" in pmap:
                 av, au, hv, hu = au, av, hu, hv
@@ -512,6 +570,21 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
         facing = float(pn @ cam.c)
         # fingertip block behind the gel (a little larger), then the gel with its touch map. Seen from
         # behind the finger is drawn see-through: the map stays visible, dimmer (X-RAY)
+        if CAD and f.get("cad"):
+            # the GEL AS A POINT WALL on the pad face: every cell, pushed in by its depth (x4 to be seen),
+            # coloured by depth - the same points the shape estimate fuses into one cloud
+            rows_, cols_ = g.shape
+            st_ = max(1, int(max(rows_, cols_) / 16))
+            gmax_ = max(1e-6, S.get("depth_max") or 0.6)
+            for r_i in range(0, rows_, st_):
+                for c_i in range(0, cols_, st_):
+                    dz = float(g[r_i, c_i])
+                    yv = 1.0 - 2.0 * (r_i + 0.5) / rows_
+                    xu = -1.0 + 2.0 * (c_i + 0.5) / cols_
+                    p3 = pc + xu * hu * au + yv * hv * av - 4.0 * dz * ut0 * pn + 0.006 * pn
+                    q_, d_ = cam.proj(p3)
+                    items.append((100.0 + float(d_), 2, q_, heat(dz / gmax_) if dz > 0.02 else (120, 110, 100),
+                                  (max(1.2, 0.010 * cam.s), 1.0)))
         blk = pc - 0.05 * pn + (1.04 if CAD and f.get("cad") else 1.18) * (Q - pc)
         b2, bd = cam.proj(blk)
         tex = pad_texture(g, f, S, measured)
@@ -619,7 +692,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
             qp, qd = cam.proj(np.array(q_[:3], float) * ut + np.array([0.0, 0.0, zoff]))
             items.append((float(qd) + 0.2, 2, qp, FCOL[(int(q_[3]) - 1) % 3], (max(1.5, 0.012 * cam.s), 1.0)))
         obj_txt = SH.get("text") or "object"
-    elif len(centres) >= 2 or (centres and A is not None):
+    elif (len(centres) >= 2 or (centres and A is not None)) and not CAD:
         oc = np.mean(centres, 0)
         rad = float(np.mean([np.linalg.norm(c - oc) for c in centres])) if len(centres) >= 2 else 0.2
         op, od = cam.proj(oc)

@@ -148,3 +148,67 @@ if __name__ == "__main__":
         f = M.finger(1, -dc, 90.0)
         c = f["pad"][0]
         print(f"crank {dc:+4d} deg: pad centre {c.round(1)}  (from the axis {math.hypot(c[0], c[1]):5.1f} mm)")
+
+
+# ---- the CAD MESH (dg6_mesh.npz, from DG6_V6.step: finger 1 per link + the palm, decimated) ----------------
+MESH_FILE = __import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)), "dg6_mesh.npz")
+GROUP_COL = dict(palm=(78, 74, 70), base=(96, 92, 88), crank=(150, 150, 150), driver=(170, 170, 170),
+                 rocker=(120, 120, 120), adaptive=(130, 130, 130), parallel=(200, 200, 200), proximal=None, tip=None)
+_MESH = [None]
+
+
+def load_mesh():
+    """{group: (vertices n x 3 float32 in the finger-1 / hand frame, triangles m x 3)} or {} (no file)"""
+    if _MESH[0] is None:
+        try:
+            z = np.load(MESH_FILE)
+            _MESH[0] = {k[:-2]: (z[k], z[k[:-2] + "_t"]) for k in z.files if k.endswith("_v")}
+        except (OSError, ValueError):
+            _MESH[0] = {}
+    return _MESH[0]
+
+
+def _rig(a0, b0, a, b):
+    """2-D rigid map (y, z) taking segment a0-b0 onto a-b: (R 2x2, t) with p' = R p + t"""
+    t0 = math.atan2(b0[1] - a0[1], b0[0] - a0[0])
+    t1 = math.atan2(b[1] - a[1], b[0] - a[0])
+    c, s_ = math.cos(t1 - t0), math.sin(t1 - t0)
+    R = np.array([[c, -s_], [s_, c]])
+    return R, np.asarray(a, float) - R @ np.asarray(a0, float)
+
+
+def finger_mesh(dcrank_deg, th_deg, rot_deg=0.0):
+    """every link of one finger posed by the linkage: [(group, triangles k x 3 x 3 in the hand frame)]"""
+    M = load_mesh()
+    f2 = finger2d(dcrank_deg)
+    if not M or f2 is None:
+        return []
+    I = (np.eye(2), np.zeros(2))
+    tf = dict(base=I, palm=None,
+              crank=_rig(S0, C0, S0, f2["C"]), driver=_rig(C0, P5_0, f2["C"], f2["P5"]),
+              rocker=_rig(B1, P5_0, B1, f2["P5"]), adaptive=_rig(P3_0, P1_0, f2["P3"], f2["P1"]),
+              proximal=_rig(B1, D1_0, B1, f2["D1"]), parallel=_rig(P4, P2_0, P4, f2["P2"]),
+              tip=(np.eye(2), f2["shift"]))
+    r = math.radians(rot_deg or 0.0)
+    a = math.radians(th_deg - 90.0)
+    out = []
+    for g, (V, T) in M.items():
+        if g == "palm":
+            continue
+        R2, t2 = tf.get(g, I)
+        W = V.astype(np.float64).copy()
+        W[:, 1:3] = W[:, 1:3] @ R2.T + t2
+        x, y = W[:, 0], W[:, 1] - ROT_AXIS_Y                      # rotation joint about (0, 35)
+        x, y = x * math.cos(r) - y * math.sin(r), x * math.sin(r) + y * math.cos(r)
+        y = y + ROT_AXIS_Y
+        W[:, 0], W[:, 1] = x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+        out.append((g, W[T]))
+    return out
+
+
+def palm_mesh():
+    M = load_mesh()
+    if "palm" not in M:
+        return None
+    V, T = M["palm"]
+    return V.astype(np.float64)[T]

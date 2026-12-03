@@ -4180,7 +4180,8 @@ def main():
                                  pad=[r1(F_["pad"][0]), [round(float(x_), 3) for x_ in F_["pad"][1]],
                                       [round(float(x_), 3) for x_ in F_["pad"][2]],
                                       [round(float(x_), 3) for x_ in F_["pad"][3]]],
-                                 tip=[r1(c_) for c_ in F_["tip"]], base=[r1(c_) for c_ in F_["base"]])
+                                 tip=[r1(c_) for c_ in F_["tip"]], base=[r1(c_) for c_ in F_["base"]],
+                                 dcrank=float(F_["dcrank"]))
         else:
             u_tw = 0.82 / SO.G.palm_r                        # twin units per mm (finger base radius = 0.82)
             TS["geom"] = dict(palm_r=SO.G.palm_r, finger_l=SO.G.finger_l, u=u_tw)
