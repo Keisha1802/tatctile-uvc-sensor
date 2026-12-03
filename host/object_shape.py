@@ -52,6 +52,7 @@ import os
 
 import numpy as np
 
+from contact_model import patch_ll, patch_size
 from grasp_cues import GraspCues
 
 CALIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "object_shape_calib.json")
@@ -675,8 +676,26 @@ class ObjectShape:
         else:
             ll[shape] += 0.6 * q_tot
         self._llr, self._weak = None, False
+        # CONTACT MODEL (contact_model.py): each pad's patch vs the spot a sphere of the MEASURED radius makes
+        # at the MEASURED depth -> cylinder / sphere / box log-likelihoods (the main shape evidence)
+        R_cm = R_p if R_p is not None else (self.est or {}).get("r_mm") or 25.0
+        cm_txt = []
+        for p in pads:
+            g_ = grids.get(p["id"])
+            if g_ is None or p.get("offpad"):
+                continue
+            g_ = np.asarray(g_, np.float32)
+            Pc = patch_size(g_, self.G.pad_w / g_.shape[1], self.G.pad_h / g_.shape[0])
+            lc = patch_ll(Pc, R_cm, self.G.pad_w, self.G.pad_h)
+            if lc is None:
+                continue
+            for k_, v_ in lc.items():
+                ll[k_] += 0.3 * max(v_, -12.0)
+            cm_txt.append(f"ID{p['id']} {Pc['len']:.0f}x{Pc['wid']:.0f}mm d{Pc['d']:.2f}")
         # grasp cues: their TOTAL log-likelihood is the steady state of the decaying sum (x (1 - 0.93))
         cue_ll, cue_info = self.cues.evidence()
+        if cm_txt:
+            cue_info = dict(cue_info, patch=" ".join(cm_txt) + f" (R {R_cm:.0f})")
         for k_, v_ in cue_ll.items():
             ll[k_] += 0.07 * v_
         for k in self.clp:
