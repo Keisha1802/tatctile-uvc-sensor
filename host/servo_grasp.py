@@ -1331,6 +1331,11 @@ def main():
             pass
         return 1920, 1080
     screen_wh = _screen()
+    # ONE-SCREEN LAYOUT (default with the embedded camera panel + side twin; --classic-layout = old)
+    cv_ = str(opt(args, "canvas", "1920x1080", str)).lower().split("x")
+    canvas_wh = (int(cv_[0]), int(cv_[1]))
+    ctrl_w = opt(args, "panel-w", 600, int)              # px: the control panel, scaled down from 900
+    cam_w = opt(args, "cam-w", 640, int)                 # px: the camera panel column
     emb_w = opt(args, "embed-w", 640, int)               # px: width of the camera panel in the one window
     if tact:
         tact.start()
@@ -2997,6 +3002,7 @@ def main():
              if use_wrist else None)
     # ---- DIGITAL TWIN (twin_view.py): one state dict per loop -> drawn in the GUI and sent as JSON ----
     twin_mode = opt(args, "twin", "side", str)           # side (next to the panel) | window (own window) | off
+    screen_layout = emb_sock is not None and twin_mode == "side" and "--classic-layout" not in args
     twin_layout = [float(x) for x in opt(args, "twin-layout", "90,210,330", str).split(",")]
     twin_sign = [float(x) for x in opt(args, "twin-rot-sign", "-1,-1,-1", str).split(",")]
     # rotation joint: degrees on the hand per servo degree (1:1, the rotor sits on the servo horn)
@@ -3593,6 +3599,13 @@ def main():
 
     def on_mouse(ev, x, y, flags, prm=None):
         """main window: grip-type buttons, the rest (side twin) -> the 3-D mouse"""
+        cs_ = st.get("ctrl_scale") or 1.0
+        if cs_ != 1.0 and x < ctrl_w:                      # the control panel is shown scaled (one screen)
+            x, y = int(x / cs_), int(y / cs_)
+        elif cs_ != 1.0 and ev == cv2.EVENT_LBUTTONDOWN:  # right of it: twin / cameras, no panel buttons
+            if twin_mode == "side":
+                st["mouse3d"](ev, x, y, flags, prm)
+            return
         if ev == cv2.EVENT_LBUTTONDOWN:
             for x0_, y0_, x1_, y1_, nm in st.get("grip_btns") or []:
                 if x0_ - 3 <= x <= x1_ + 3 and y0_ - 4 <= y <= y1_ + 4:
@@ -4370,24 +4383,12 @@ def main():
             st.setdefault("hist", collections.deque(maxlen=700)).append(
                 (now, [g["depth"] for g in fingers], [g["load"] for g in fingers]))
         st["grip_load"] = grip_load
-        st["gui_h"] = 700 if twin_mode == "side" else 560
+        st["gui_h"] = (int(canvas_wh[1] * 900 / ctrl_w) if screen_layout     # fills the screen height when scaled
+                       else 700 if twin_mode == "side" else 560)
         panel = draw(st, fingers)
         if st["twin_view"].pop("dirty", False):
             st["twin_img"] = None                                  # the 3-D mouse moved the view: redraw now
-        if twin_mode in ("side", "window") and (st.get("twin_img") is None
-                                                or now - st.get("twin_t", 0.0) >= 1.0 / max(1.0, twin_hz)):
-            st["twin_t"] = now                                     # the twin is redrawn at --twin-hz
-            st["twin_img"] = twin_view.render(TS, twin_w, max(panel.shape[0], 700), st["twin_view"])
-        if twin_mode == "side":
-            tw_ = st["twin_img"]
-            if panel.shape[0] < tw_.shape[0]:
-                panel = np.vstack([panel, np.full((tw_.shape[0] - panel.shape[0], panel.shape[1], 3),
-                                                  (34, 28, 26), np.uint8)])
-            st["mouse3d"].x_off = panel.shape[1] + 6               # the twin starts right of the panel
-            panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), tw_])
-        elif twin_mode == "window":
-            cv2.imshow("digital twin", st["twin_img"])
-        if emb_sock is not None:                                   # the sensor's camera panel, same window
+        if emb_sock is not None:                                   # the sensor's camera panel (one window)
             while True:
                 try:
                     data_, _ = emb_sock.recvfrom(65535)
@@ -4396,35 +4397,71 @@ def main():
                 im_ = cv2.imdecode(np.frombuffer(data_, np.uint8), cv2.IMREAD_COLOR)
                 if im_ is not None:
                     emb_img[0] = im_
+        if screen_layout:
+            # THREE PANELS ON ONE SCREEN (--canvas=1920x1080): [control panel (scaled) | digital twin | cameras]
+            CW_, CH_ = canvas_wh
+            cs_ = ctrl_w / panel.shape[1]
+            st["ctrl_scale"] = cs_
+            ctl_ = cv2.resize(panel, (ctrl_w, max(1, int(panel.shape[0] * cs_))), interpolation=cv2.INTER_AREA)
+            tw_w_ = CW_ - ctrl_w - cam_w - 12
+            if (st.get("twin_img") is None or st["twin_img"].shape[1] != tw_w_
+                    or now - st.get("twin_t", 0.0) >= 1.0 / max(1.0, twin_hz)):
+                st["twin_t"] = now
+                st["twin_img"] = twin_view.render(TS, tw_w_, CH_, st["twin_view"])
+            canvas = np.full((CH_, CW_, 3), (34, 28, 26), np.uint8)
+            h_ = min(CH_, ctl_.shape[0])
+            canvas[:h_, :ctrl_w] = ctl_[:h_]
+            x_ = ctrl_w + 6
+            tw_ = st["twin_img"][:CH_, :tw_w_]
+            canvas[:tw_.shape[0], x_:x_ + tw_.shape[1]] = tw_
+            st["mouse3d"].x_off = x_
+            x_ += tw_w_ + 6
             if emb_img[0] is not None:
                 e_ = emb_img[0]
-                if twin_mode == "side":
-                    # SCREEN LAYOUT: [control panel | digital twin over the camera panel] - close to 16:9
-                    x0_ = st["mouse3d"].x_off
-                    tw_w = panel.shape[1] - x0_
-                    sc_ = tw_w / e_.shape[1]
-                    e_ = cv2.resize(e_, (tw_w, max(1, int(e_.shape[0] * sc_))), interpolation=cv2.INTER_AREA)
-                    th_ = st["twin_img"].shape[0]
-                    H_ = max(panel.shape[0], th_ + 6 + e_.shape[0])
-                    if panel.shape[0] < H_:
-                        panel = np.vstack([panel, np.full((H_ - panel.shape[0], panel.shape[1], 3), (34, 28, 26), np.uint8)])
-                    panel[th_:th_ + 6, x0_:] = (20, 16, 15)
-                    panel[th_ + 6:th_ + 6 + e_.shape[0], x0_:x0_ + tw_w] = e_
-                else:
-                    sc_ = min(panel.shape[0] / e_.shape[0], emb_w / e_.shape[1])
-                    e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * sc_)), max(1, int(e_.shape[0] * sc_))),
-                                    interpolation=cv2.INTER_AREA)
-                    if e_.shape[0] < panel.shape[0]:
-                        e_ = np.vstack([e_, np.full((panel.shape[0] - e_.shape[0], e_.shape[1], 3), (34, 28, 26), np.uint8)])
-                    panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), e_])
+                sc_ = min(cam_w / e_.shape[1], CH_ / e_.shape[0])
+                e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * sc_)), max(1, int(e_.shape[0] * sc_))),
+                                interpolation=cv2.INTER_AREA)
+                canvas[:e_.shape[0], x_:x_ + e_.shape[1]] = e_
+            else:
+                cv2.putText(canvas, "waiting for the cameras ...", (x_ + 20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                            (150, 150, 150), 1, cv2.LINE_AA)
+            canvas[:, ctrl_w:ctrl_w + 6] = (20, 16, 15)
+            canvas[:, x_ - 6:x_] = (20, 16, 15)
+            panel = canvas
+        else:
+            st["ctrl_scale"] = 1.0
+            if twin_mode in ("side", "window") and (st.get("twin_img") is None
+                                                    or now - st.get("twin_t", 0.0) >= 1.0 / max(1.0, twin_hz)):
+                st["twin_t"] = now                                 # the twin is redrawn at --twin-hz
+                st["twin_img"] = twin_view.render(TS, twin_w, max(panel.shape[0], 700), st["twin_view"])
+            if twin_mode == "side":
+                tw_ = st["twin_img"]
+                if panel.shape[0] < tw_.shape[0]:
+                    panel = np.vstack([panel, np.full((tw_.shape[0] - panel.shape[0], panel.shape[1], 3),
+                                                      (34, 28, 26), np.uint8)])
+                st["mouse3d"].x_off = panel.shape[1] + 6           # the twin starts right of the panel
+                panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), tw_])
+            elif twin_mode == "window":
+                cv2.imshow("digital twin", st["twin_img"])
+            if emb_img[0] is not None:
+                e_ = emb_img[0]
+                sc_ = min(panel.shape[0] / e_.shape[0], emb_w / e_.shape[1])
+                e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * sc_)), max(1, int(e_.shape[0] * sc_))),
+                                interpolation=cv2.INTER_AREA)
+                if e_.shape[0] < panel.shape[0]:
+                    e_ = np.vstack([e_, np.full((panel.shape[0] - e_.shape[0], e_.shape[1], 3), (34, 28, 26), np.uint8)])
+                panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), e_])
         # FIT THE SCREEN: the window keeps the canvas' aspect and is sized to the screen (--screen=WxH)
         if st.get("fit_shape") != panel.shape[:2]:
             st["fit_shape"] = panel.shape[:2]
             sw_, sh_ = screen_wh
             sc_ = min(1.0, (sw_ - 20) / panel.shape[1], (sh_ - 90) / panel.shape[0])
             try:
-                cv2.resizeWindow(WIN, int(panel.shape[1] * sc_), int(panel.shape[0] * sc_))
-                cv2.moveWindow(WIN, 0, 30)
+                if "--fullscreen" in args:
+                    cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+                else:
+                    cv2.resizeWindow(WIN, int(panel.shape[1] * sc_), int(panel.shape[0] * sc_))
+                    cv2.moveWindow(WIN, 0, 30)
             except cv2.error:
                 pass
         if hros is not None and now - st.get("t_ros", 0.0) >= 1.0 / ros_hz:
