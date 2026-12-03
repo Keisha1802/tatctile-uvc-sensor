@@ -97,6 +97,12 @@ class SensorConfig:
     depth_intercept: float = 0.0
     depth_min: float = 0.03         # depth < ini -> 0 (region bersih)
     depth_open: int = 3             # morphological open (buang bintik). 0=off
+    # DEPTH FROM THE NON-RIGID FLOW ONLY: the whole gel / image shifting or turning (shear, twist, camera
+    # mount flexing under load, baseline drift) is a RIGID motion: it changes no marker density inside, but
+    # where the masked flow tapers to 0 at the window border it fakes a density change -> a false 'contact'
+    # band along the pad edge (seen 4 Dec 2026: depth only at the top edge, flow 0-3 px over the whole pad).
+    # The rigid part (translation + rotation, fitted on the window interior) is removed before the depth.
+    depth_rigid_remove: bool = True
 
     # Fisher-information / trackability (lihat draft T-RO Sec. IV-VII)
     # noise_sigma WAJIB diisi dari kalibrasi temporal sensor sendiri
@@ -453,6 +459,30 @@ def gaussian_density(flow, sigma, subsample=1):
     return cv2.GaussianBlur(acc.reshape(h, w), (0, 0), sigma)
 
 
+def remove_rigid(flow, mask=None, inner=0.95):
+    """flow minus its best rigid in-plane motion (translation + rotation about the window centre), fitted
+    on the interior (mask >= inner) and removed with the same taper as the flow had (flow ~ mask * raw).
+    Uniform scale is KEPT: a broad press spreads the markers (= real depth)."""
+    h, w = flow.shape[:2]
+    m = np.ones((h, w), np.float32) if mask is None else np.asarray(mask, np.float32)
+    sel = m >= inner
+    if int(sel.sum()) < 50:
+        return flow
+    ys, xs = np.nonzero(sel[::4, ::4])
+    ys, xs = ys * 4, xs * 4
+    fx, fy = flow[ys, xs, 0], flow[ys, xs, 1]
+    x = xs - (w - 1) / 2.0
+    y = ys - (h - 1) / 2.0
+    tx, ty = float(np.median(fx)), float(np.median(fy))
+    den = float((x * x + y * y).sum())
+    th = float(((x * (fy - ty) - y * (fx - tx))).sum()) / max(den, 1e-9)
+    gy, gx = np.mgrid[0:h, 0:w].astype(np.float32)
+    gx -= (w - 1) / 2.0
+    gy -= (h - 1) / 2.0
+    rig = np.stack([tx - th * gy, ty + th * gx], -1)
+    return (flow - rig * m[..., None]).astype(np.float32)
+
+
 class DepthEstimator:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -589,7 +619,13 @@ class TactileSensor:
 
         depth = None
         if self.cfg.enable_depth:
-            depth = self.depth.compute(flow)
+            fl_d = flow
+            if getattr(self.cfg, "depth_rigid_remove", True):
+                wm = self.mask if self.mask is not None else None
+                if fm is not None:
+                    wm = fm.astype(np.float32) if wm is None else wm * fm
+                fl_d = remove_rigid(flow, wm)
+            depth = self.depth.compute(fl_d)
             if self.mask is not None:
                 depth = depth * self.mask
             if fm is not None:
