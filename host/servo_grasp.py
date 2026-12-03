@@ -1314,6 +1314,7 @@ def main():
     tact = None if no_tact else Tactile(opt(args, "udp", 9870, int))
     sensor = None
     emb_sock, emb_img = None, [None]
+    emb_w = opt(args, "embed-w", 640, int)               # px: width of the camera panel in the one window
     if tact:
         tact.start()
         if sensor_mode and sensor_mode != "none":
@@ -1323,7 +1324,7 @@ def main():
                 emb_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 emb_sock.bind(("127.0.0.1", 0))
                 emb_sock.setblocking(False)
-                sensor_args = sensor_args + [f"--embed={emb_sock.getsockname()[1]}"]
+                sensor_args = sensor_args + [f"--embed={emb_sock.getsockname()[1]}", f"--embed-w={emb_w}"]
             sensor = SensorProc([sensor_mode] + sensor_args, tact.sock.getsockname()[1])
     if sensor:
         cv2.namedWindow(WIN)
@@ -4380,8 +4381,11 @@ def main():
                     emb_img[0] = im_
             if emb_img[0] is not None:
                 e_ = emb_img[0]
-                e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * panel.shape[0] / e_.shape[0])), panel.shape[0]),
+                sc_ = min(panel.shape[0] / e_.shape[0], emb_w / e_.shape[1])   # fits the height, <= --embed-w px
+                e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * sc_)), max(1, int(e_.shape[0] * sc_))),
                                 interpolation=cv2.INTER_AREA)
+                if e_.shape[0] < panel.shape[0]:
+                    e_ = np.vstack([e_, np.full((panel.shape[0] - e_.shape[0], e_.shape[1], 3), (34, 28, 26), np.uint8)])
                 panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), e_])
         if hros is not None and now - st.get("t_ros", 0.0) >= 1.0 / ros_hz:
             st["t_ros"] = now
