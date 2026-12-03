@@ -673,6 +673,7 @@ class GraspLog:
                       "cal_phase"]
         cols += ["wrist_" + c for c in self.wcols]
         cols += ["load_px", "load_g", "grip_floor", "obj_tilt_deg", "obj_tilt_spread"]
+        cols += ["obj_shape", "obj_d_mm", "obj_conf", "obj_p_class", "obj_kinds", "obj_r_fingers_mm", "obj_r_gels_mm"]
         cols += ["message", "events"]
         self.cols = cols
         self.ml = {}                       # set by the live ML: probabilities + action of this row
@@ -743,6 +744,10 @@ class GraspLog:
         r += [f"{Li.get('px', 0.0):.3f}", "" if Li.get("g") is None else f"{Li['g']:.1f}", f"{Li.get('floor', 0.0):.3f}"]
         Ti = st.get("tiltinfo") or {}
         r += ["" if Ti.get("deg") is None else f"{Ti['deg']:.2f}", f"{Ti.get('spread', 0.0):.2f}" if Ti.get("valid") else ""]
+        Sh = st.get("shapeinfo") or {}
+        r += [Sh.get("shape", "") if Sh.get("valid") else "", Sh.get("d_mm", ""), Sh.get("conf", ""),
+              " ".join(f"{k}:{v}" for k, v in (Sh.get("p_class") or {}).items()), " ".join(Sh.get("kinds") or []),
+              "" if Sh.get("r_prop") is None else f"{Sh['r_prop']:.2f}", "" if Sh.get("r_gel") is None else f"{Sh['r_gel']:.2f}"]
         msg = st["msg"] if st["msg"] != self.last_msg else ""
         self.last_msg = st["msg"]
         r += [msg, " | ".join(notes)]
@@ -4246,7 +4251,7 @@ def main():
         ti_ = st["tiltinfo"]
         # the CAD pads are fed to the tilt fusion too (it reads f["cad"]); the shape uses its own patch axes
         # + the camera-on-pad map the tilt learned
-        TS["shape"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") and SO.G.model is None else None,
+        TS["shape"] = st["shapeinfo"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") and SO.G.model is None else None,
                                 theta_map=st["tiltobj"].map)       # (identity for the Bayes-mapped cameras)
         ann_ = SO.announce(st["mode"])
         if ann_:

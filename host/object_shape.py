@@ -134,6 +134,14 @@ def local_shape(g, pad_w, pad_h, min_depth=0.06):
              or (max(float(m[:, 0].mean()), float(m[:, -1].mean())) > 0.35 and abs(math.sin(th_r)) > 0.8))
     short = 4.0 * math.sqrt(l1) < 0.5 * min(pad_w, pad_h)  # a crossing line is long; a corner bit is not
     cut = sides == 1 or (sides >= 2 and (elong < 2.0 or short)) or along
+    # a patch whose CENTRE sits near the pad's edge (log 4 Dec: all at the top edge, cy -0.74) is a partial
+    # contact too - unless it is a line crossing the whole pad
+    crossing = sides >= 2 and elong >= 2.0 and not short
+    near_edge = abs(mx) > 0.6 * pad_w / 2.0 or abs(my) > 0.6 * pad_h / 2.0
+    cut = cut or (near_edge and not crossing)
+    # how much a patch can be trusted for its SHAPE: a firm press over some area (0.10 mm over a few cells
+    # is a light kiss of the gel: round whatever the object)
+    quality = float(np.clip((peak - 0.08) / 0.22, 0.0, 1.0) * np.clip(n / (0.04 * rows * cols), 0.0, 1.0))
     flat_top = float((Z >= 0.85 * peak).sum()) / n        # a flat face presses a plateau
     # half width across the patch (minor axis, 2 sigma ~ the edge of a parabolic profile)
     a_minor = 2.0 * math.sqrt(l2)
@@ -151,6 +159,7 @@ def local_shape(g, pad_w, pad_h, min_depth=0.06):
         km = 0.5 * (k[0] + k[1])
         r = 1.0 / km if km > 1.0 / 200.0 else r_width
     return dict(kind=kind, r_mm=float(min(r, 1e3)), elong=float(elong), theta=float(theta), area=float(area), cut=bool(cut),
+                quality=quality,
                 peak=peak, k=[float(k[0]), float(k[1])], cx_mm=mx, cy_mm=my)
 
 
@@ -384,8 +393,9 @@ class ObjectShape:
         P, N = self._pads3d(pads)
         locs = [p["loc"] for p in pads if p["loc"] and not p["loc"].get("cut")]   # whole patches only
         votes = {"line": 0.0, "point": 0.0, "flat": 0.0}
-        for L in locs:
-            votes[L["kind"]] += 1.0 + (min(L["elong"], 4.0) - 1.6 if L["kind"] == "line" else 0.0)
+        for L in locs:                                   # weighted by how firm / big the patch is
+            votes[L["kind"]] += L.get("quality", 1.0) * (1.0 + (min(L["elong"], 4.0) - 1.6 if L["kind"] == "line" else 0.0))
+        q_tot = min(1.0, sum(L.get("quality", 1.0) for L in locs))
         # the object axis: fused by object_tilt, else from the pads' long patch axes
         A = None
         if tilt_axis is not None:
@@ -459,7 +469,13 @@ class ObjectShape:
             # called every pen a sphere)
             s_sph = sres + 0.15
             s_cyl = (cres + 0.15) * (0.7 if cloud_fit["flat"] < 0.08 else 1.0)
-            if votes["line"] > votes["point"]:
+            if max(votes["line"], votes["point"]) < 0.3:
+                # NO trustworthy patch (light kisses, contacts at the pad edges): sphere and cylinder both touch
+                # three vertical pads the same way -> do not pretend; the fits' residuals only as weak evidence
+                shape = "cylinder" if s_cyl <= s_sph else "sphere"
+                self._llr = 0.2 * float(np.clip(math.log(max(1e-6, s_sph) / max(1e-6, s_cyl)), -2.0, 2.0))
+                self._weak = True
+            elif votes["line"] > votes["point"]:
                 shape = "cylinder"
                 self._llr = 1.0 + min(1.0, votes["line"] - votes["point"])
             elif votes["point"] > votes["line"]:
@@ -516,11 +532,15 @@ class ObjectShape:
         # its evidence (sphere vs cylinder: the log ratio of the two fits' residuals; else a vote for the frame's
         # class), old evidence decays slowly; the shown class changes only when another is >= 80 % likely
         ll = {k: 0.0 for k in self.clp}
+        weak = getattr(self, "_weak", False) or q_tot < 0.3
         if self._llr is not None and shape in ("cylinder", "sphere"):
             ll["cylinder"] += 0.5 * self._llr
             ll["sphere"] -= 0.5 * self._llr
-        ll[shape] += 0.6
-        self._llr = None
+        if weak:
+            ll["unknown"] += 0.5                         # "can't tell" is the honest answer for this frame
+        else:
+            ll[shape] += 0.6 * q_tot
+        self._llr, self._weak = None, False
         for k in self.clp:
             self.clp[k] = 0.93 * self.clp[k] + ll[k]
         mx_ = max(self.clp.values())
@@ -530,6 +550,7 @@ class ObjectShape:
         a = min(1.0, 0.05 / self.tau)
         if R is not None:                                # each class keeps its own smoothed size
             self.rcls[shape] = R if shape not in self.rcls else (1 - a) * self.rcls[shape] + a * R
+            self.rcls["unknown"] = R if "unknown" not in self.rcls else (1 - a) * self.rcls["unknown"] + a * R
         e = self.est
         shown = e["shape"] if e else shape
         best_ = max(pc_, key=pc_.get)
@@ -540,7 +561,7 @@ class ObjectShape:
         else:
             e["shape"] = shown
             e["r_mm"] = self.rcls[shown]
-            e["conf"] = (1 - a) * e["conf"] + a * conf * pc_[shown]
+            e["conf"] = (1 - a) * e["conf"] + a * conf * pc_[shown] * (0.5 if shown == "unknown" else 1.0)
             e["n"] += 1
         self.est["p_class"] = {k: round(v, 2) for k, v in pc_.items() if v >= 0.05}
         self.est["edges_only"] = bool(pads and not locs)
@@ -581,7 +602,7 @@ class ObjectShape:
         d = 2.0 * e["r_mm"]
         txt = {"cylinder": f"CYLINDER  diam {d:.0f} mm", "sphere": f"SPHERE  diam {d:.0f} mm",
                "box": f"BOX  width {d:.0f} mm", "edge": "EDGE / CORNER",
-               "unknown": f"?  ~{d:.0f} mm"}[e["shape"]]
+               "unknown": f"SHAPE ?  ~{d:.0f} mm across (contacts too light / at the pad edges)"}[e["shape"]]
         lab = label(e["shape"], d)
         return dict(valid=True, shape=e["shape"], d_mm=round(d, 1), r_mm=round(e["r_mm"], 2),
                     conf=round(e["conf"], 2), centre=e.get("centre"), axis=e.get("axis"),
