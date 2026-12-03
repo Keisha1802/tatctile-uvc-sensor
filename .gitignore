@@ -23,3 +23,4 @@ host/wrist_cal.json
 host/servo_map.json
 firmware/lab_backup.bin
 firmware/lab_patched.bin
+host/object_shape_calib.json

@@ -296,6 +296,12 @@ def paint(img, items):
             _arrow(img, p, q, it[3], int(it[4]))
         elif kind == 5:
             _tex_quad(img, it[2], it[3])
+        elif kind == 7:                                  # see-through polygon (the recognised object)
+            pts, alpha = it[2], it[4]
+            ov = img.copy()
+            cv2.fillPoly(ov, [pts], it[3], cv2.LINE_AA)
+            cv2.addWeighted(ov, alpha, img, 1 - alpha, 0, img)
+            cv2.polylines(img, [pts], True, (170, 170, 170), 1, cv2.LINE_AA)
         elif kind == 6:                                  # fingertip block, then its gel map on top
             b2, bc, q2, tex = it[2]
             cv2.fillConvexPoly(img, b2, bc, cv2.LINE_AA)
@@ -316,7 +322,9 @@ def finger_frame(f, th_deg, L=1.0):
     base = np.array([0.82 * math.cos(th), 0.82 * math.sin(th), 0.12])
     a = th + math.pi + math.radians(f.get("rot_deg") or 0.0)
     d = np.array([math.cos(a), math.sin(a), 0.0])
-    phi = _flex3d(f)
+    # the real flexion + finger length of the shape estimate (object_shape.py), else the schematic one
+    phi = math.radians(f["phi_deg"]) if f.get("phi_deg") is not None else _flex3d(f)
+    L = f.get("len") or L
     fa = math.sin(phi) * d + math.cos(phi) * np.array([0.0, 0.0, 1.0])
     n = math.cos(phi) * d - math.sin(phi) * np.array([0.0, 0.0, 1.0])
     u = np.cross(d, np.array([0.0, 0.0, 1.0]))
@@ -463,7 +471,39 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     A = _mean_axis(ax_now)
     if Ti.get("axis") is not None:                            # the axis fused in ONE 3-D frame (object_tilt)
         A = np.array(Ti["axis"], float)
-    if len(centres) >= 2 or (centres and A is not None):
+    SH = S.get("shape") or {}
+    ut = (S.get("geom") or {}).get("u")
+    if SH.get("valid") and SH.get("centre") is not None and ut and SH.get("r_mm"):
+        # the OBJECT AS RECOGNISED (object_shape.py): its shape and size from the finger angles + the gels
+        oc = np.array(SH["centre"], float) * ut + np.array([0.0, 0.0, 0.12])
+        r_ = float(SH["r_mm"]) * ut
+        op, od = cam.proj(oc)
+        kind_ = SH.get("shape")
+        ocol = (205, 200, 190)
+        if kind_ in ("cylinder", "edge") and (SH.get("axis") is not None or A is not None):
+            Ax = np.array(SH["axis"], float) if SH.get("axis") is not None else A
+            Ax = Ax / max(1e-6, float(np.linalg.norm(Ax)))
+            deg_ = float(Ti.get("deg") or 0.0) if Ti.get("valid") else 0.0
+            ocol = (235, 235, 235) if abs(deg_) <= 5 else (AMBER if abs(deg_) <= 15 else RED)
+            Lh = 0.5 * max(float(SH.get("length") or 0.0) * ut, 6.0 * r_, 0.9)
+            bq, bd = cam.proj(np.stack([oc - Lh * Ax, oc + Lh * Ax]))
+            dv = bq[1] - bq[0]
+            nv = np.array([-dv[1], dv[0]]) / max(1e-6, float(np.linalg.norm(dv)))
+            hw = max(2.0, r_ * cam.s)
+            poly = np.round(np.stack([bq[0] + hw * nv, bq[1] + hw * nv, bq[1] - hw * nv, bq[0] - hw * nv])).astype(np.int32)
+            items.append((float(bd.mean()), 7, poly, ocol, 0.45))
+            items.append((float(bd.mean()) + 0.01, 1, (bq[0], bq[1]), ocol, 1))       # the axis
+        elif kind_ == "box":
+            cub = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float) * r_ + oc
+            cq, cd = cam.proj(cub)
+            for i_ in range(8):
+                for j_ in range(i_ + 1, 8):
+                    if int(np.sum(np.abs(cub[i_] - cub[j_]) > 1e-9)) == 1:
+                        items.append((float(cd[i_] + cd[j_]) / 2, 1, (cq[i_], cq[j_]), ocol, 2))
+        else:
+            items.append((float(od), 2, op, ocol, (max(4.0, r_ * cam.s), 0.45)))
+        obj_txt = SH.get("text") or "object"
+    elif len(centres) >= 2 or (centres and A is not None):
         oc = np.mean(centres, 0)
         rad = float(np.mean([np.linalg.norm(c - oc) for c in centres])) if len(centres) >= 2 else 0.2
         op, od = cam.proj(oc)
@@ -493,6 +533,8 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
         if it[1] == 4:
             _put(img, it[4], it[2][0], it[2][1], it[3], 0.42)
     _put(img, "3-D HAND  (flexion + rotation + touch on the pads)", x0 + 10, y0 + 18, DIM, 0.42)
+    if SH.get("valid"):                                       # the recognised object, readable
+        _put(img, SH.get("text", ""), x0 + 10, y0 + 40, (120, 230, 250), 0.52, 1)
     _put(img, obj_txt + ("   touch: est." if est_any else "") + "   (pad from behind: dimmed)", x0 + 10,
          y0 + h - 10, DIM, 0.38)
     _put(img, "[ ] - = rotate", x0 + w - 108, y0 + h - 10, (110, 110, 110), 0.38)

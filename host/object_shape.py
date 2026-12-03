@@ -1,0 +1,419 @@
+"""OBJECT SHAPE + SIZE from touch alone ("like picking up a pen with the eyes closed").
+
+Two kinds of evidence are fused, exactly as a hand does it:
+
+ 1. PROPRIOCEPTION (where the pads ARE): forward kinematics of every finger (palm radius, finger length,
+    flexion + rotation angle) puts each touching pad, its contact point (cx, cy on the pad, gel depth) and its
+    inward normal into ONE 3-D hand frame in mm. The object surface touches every pad there, so its centre
+    lies along each pad normal at the same distance R:   c = p_i + R * n_i   (least squares over the pads).
+      - sphere   : c is a 3-D point                     (fits round objects: ball, egg)
+      - cylinder : c is a line along the object axis A   (A from the elongated contact patches, see
+                   object_tilt.py) -> the fit is done in the plane normal to A  (pen, bottle, handle)
+    The fit residual tells which model explains the pads better.
+
+ 2. TOUCH (what each gel FEELS): the depth map of every pad is the object's surface pressed into the gel.
+      - patch shape: long + narrow = a line contact (cylinder / edge), round = a point contact (sphere /
+        corner), large + flat-topped = a flat face (box)
+      - curvature: z(x, y) = quadratic fit over the contact; the object's local radius R ~ 1 / curvature,
+        and for a line contact also R ~ a^2 / (2 d) (half width a, depth d) -> small objects (pens, wires)
+        are measured by the gel far better than by the finger angles
+    Each pad votes for a kind (line / point / flat) and a local radius.
+
+    R = inverse-variance mix of the proprioceptive radius (good for big objects) and the gel radius (good
+    for small ones), smoothed over the grasp (contacts accumulate while the fingers close, like exploring).
+
+GEOMETRY (mm; --hand-mm=PALM_R,FINGER_L  --pad-mm=W,H; default 40,40 and 20,15): PALM_R = palm centre to a
+finger's flexion axis, FINGER_L = flexion axis to the centre of the gel pad. The defaults are a guess - CALIBRATE with a known
+object: grasp a cylinder of known diameter with --known-mm=D, press y in HOLD (one sample per press). One
+sample fits the flexion offset, two or more (different diameters) also its scale; the gel radius gets its own
+factor. Saved in host/object_shape_calib.json, used on every start.
+
+    python3 object_shape.py        (self-test with synthetic grasps)
+"""
+import json
+import math
+import os
+
+import numpy as np
+
+CALIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "object_shape_calib.json")
+PHI_OPEN, PHI_CLOSED = -25.0, 35.0          # deg from vertical (+ = inwards) at the taught open / closed pose
+
+
+class Geom:
+    def __init__(self, palm_r=40.0, finger_l=40.0, pad_w=20.0, pad_h=15.0, gel=4.0):
+        self.palm_r, self.finger_l, self.pad_w, self.pad_h, self.gel = palm_r, finger_l, pad_w, pad_h, gel
+        self.dphi, self.scale, self.k_loc = 0.0, 1.0, 1.0        # calibration
+        self.ref = {}                                             # finger id -> (open_deg, closed_deg)
+
+    def phi(self, fid, servo_deg):
+        """physical flexion from vertical, deg (+ = towards the palm centre)"""
+        o, c = self.ref.get(fid, (0.0, -60.0))
+        u = (servo_deg - o) / (c - o) if abs(c - o) > 1e-6 else 0.0
+        return PHI_OPEN + (PHI_CLOSED - PHI_OPEN) * self.scale * u + self.dphi
+
+    def pad(self, fid, servo_deg, th_deg, rot_deg):
+        """pad centre on the gel surface, finger axis fa, inward normal n, across u (hand frame, mm)"""
+        th = math.radians(th_deg)
+        base = self.palm_r * np.array([math.cos(th), math.sin(th), 0.0])
+        a = th + math.pi + math.radians(rot_deg or 0.0)
+        d = np.array([math.cos(a), math.sin(a), 0.0])
+        ph = math.radians(self.phi(fid, servo_deg))
+        z = np.array([0.0, 0.0, 1.0])
+        fa = math.sin(ph) * d + math.cos(ph) * z
+        n = math.cos(ph) * d - math.sin(ph) * z
+        u = np.cross(d, z)
+        return base + self.finger_l * fa + self.gel * n, fa, n, u
+
+
+def local_shape(g, pad_w, pad_h, min_depth=0.06):
+    """one pad's depth map (rows x cols, mm) -> dict(kind line|point|flat, r_mm local radius, elong,
+    axis_img (theta deg, 0 = image x, + ccw with y up), area (0..1), peak mm) or None"""
+    if g is None:
+        return None
+    g = np.asarray(g, np.float32)
+    peak = float(g.max()) if g.size else 0.0
+    if peak < min_depth:
+        return None
+    rows, cols = g.shape
+    cw, ch = pad_w / cols, pad_h / rows
+    m = g >= 0.25 * peak
+    n = int(m.sum())
+    if n < 6:
+        return None
+    ys, xs = np.nonzero(m)
+    X = (xs - (cols - 1) / 2.0) * cw
+    Y = -(ys - (rows - 1) / 2.0) * ch                    # y up
+    Z = g[ys, xs].astype(np.float64)
+    W = Z - 0.25 * peak
+    sw = float(W.sum()) or 1.0
+    mx, my = float((W * X).sum() / sw), float((W * Y).sum() / sw)
+    cxx = float((W * (X - mx) ** 2).sum() / sw)
+    cyy = float((W * (Y - my) ** 2).sum() / sw)
+    cxy = float((W * (X - mx) * (Y - my)).sum() / sw)
+    tr, det = cxx + cyy, cxx * cyy - cxy * cxy
+    disc = math.sqrt(max(0.0, tr * tr / 4 - det))
+    l1, l2 = tr / 2 + disc, max(1e-6, tr / 2 - disc)
+    elong = math.sqrt(l1 / l2)
+    theta = 0.5 * math.degrees(math.atan2(2 * cxy, cxx - cyy))
+    # curvature: quadratic fit z = c0 + c1 x + c2 y + c3 x^2 + c4 xy + c5 y^2 over the contact
+    A = np.stack([np.ones_like(X), X, Y, X * X, X * Y, Y * Y], 1)
+    try:
+        c = np.linalg.lstsq(A * np.sqrt(W)[:, None], Z * np.sqrt(W), rcond=None)[0]
+        H = np.array([[2 * c[3], c[4]], [c[4], 2 * c[5]]])
+        k = np.sort(-np.linalg.eigvalsh(H))[::-1]         # convex object -> positive curvatures, k[0] >= k[1]
+    except np.linalg.LinAlgError:
+        k = np.array([0.0, 0.0])
+    area = n / float(rows * cols)
+    flat_top = float((Z >= 0.85 * peak).sum()) / n        # a flat face presses a plateau
+    # half width across the patch (minor axis, 2 sigma ~ the edge of a parabolic profile)
+    a_minor = 2.0 * math.sqrt(l2)
+    r_width = a_minor * a_minor / (2.0 * peak)
+    if elong >= 1.6 and k[0] > 1.0 / 80.0:
+        kind = "line"                                     # line contact: the radius ACROSS the patch
+        r = 1.0 / k[0] if k[0] > 1.0 / 200.0 else r_width
+    elif area > 0.30 and flat_top > 0.35 and k[0] < 1.0 / 60.0:
+        kind, r = "flat", 1e3
+    elif elong >= 1.6:
+        kind = "line"
+        r = 1.0 / k[0] if k[0] > 1.0 / 200.0 else r_width
+    else:
+        kind = "point"
+        km = 0.5 * (k[0] + k[1])
+        r = 1.0 / km if km > 1.0 / 200.0 else r_width
+    return dict(kind=kind, r_mm=float(min(r, 1e3)), elong=float(elong), theta=float(theta), area=float(area),
+                peak=peak, k=[float(k[0]), float(k[1])], cx_mm=mx, cy_mm=my)
+
+
+def fit_center(P, N, A=None):
+    """contact points P (k x 3), inward normals N, optional axis A -> (centre, R, rms) of c = p + R n"""
+    P, N = np.asarray(P, float), np.asarray(N, float)
+    along = float(np.mean(P @ (A / np.linalg.norm(A)))) if A is not None else 0.0
+    if A is not None:                                      # cylinder: work in the plane normal to the axis
+        A = A / np.linalg.norm(A)
+        Pr = P - np.outer(P @ A, A)
+        Nr = N - np.outer(N @ A, A)
+        nn = np.linalg.norm(Nr, axis=1, keepdims=True)
+        Nr = Nr / np.maximum(nn, 1e-6)
+        P, N = Pr, Nr
+    k = len(P)
+    M = np.zeros((3 * k, 4))
+    b = np.zeros(3 * k)
+    for i in range(k):
+        M[3 * i:3 * i + 3, :3] = np.eye(3)
+        M[3 * i:3 * i + 3, 3] = -N[i]
+        b[3 * i:3 * i + 3] = P[i]
+    if A is not None:                                      # the centre's component along the axis is free
+        M = np.vstack([M, np.r_[A, 0.0][None, :]])
+        b = np.r_[b, 0.0]                                  # (solved in the plane, then put at the pads' height)
+    sol = np.linalg.lstsq(M, b, rcond=None)[0]
+    c, R = sol[:3], float(sol[3])
+    res = M[:3 * k] @ sol - b[:3 * k]
+    if A is not None:
+        c = c - (c @ A) * A + along * A
+    return c, R, float(np.sqrt(np.mean(res ** 2)))
+
+
+def label(shape, d_mm):
+    if shape == "cylinder":
+        return ("thin rod / wire" if d_mm < 6 else "pen / marker" if d_mm < 16 else "tube / handle"
+                if d_mm < 35 else "bottle / can" if d_mm < 90 else "large cylinder")
+    if shape == "sphere":
+        return "small ball / marble" if d_mm < 20 else "ball / egg / fruit" if d_mm < 70 else "large ball"
+    if shape == "box":
+        return "box / flat faces"
+    if shape == "edge":
+        return "edge / corner"
+    return ""
+
+
+class ObjectShape:
+    def __init__(self, geom=None, log=print, tau=0.25):
+        self.G, self.log, self.tau = geom or Geom(), log, tau
+        self.samples = []
+        self.load()
+        self.reset()
+
+    # ---- calibration ---------------------------------------------------------------------------------
+    def load(self):
+        try:
+            d = json.load(open(CALIB))
+        except (OSError, ValueError):
+            return
+        self.G.dphi, self.G.scale, self.G.k_loc = d.get("dphi", 0.0), d.get("scale", 1.0), d.get("k_loc", 1.0)
+        self.samples = d.get("samples", [])
+        self.log(f"[SHAPE] calibration loaded: flex offset {self.G.dphi:+.1f} deg, scale {self.G.scale:.2f}, "
+                 f"gel radius x{self.G.k_loc:.2f} ({len(self.samples)} sample(s))")
+
+    def _save(self):
+        try:
+            json.dump(dict(dphi=self.G.dphi, scale=self.G.scale, k_loc=self.G.k_loc, samples=self.samples),
+                      open(CALIB, "w"), indent=1)
+        except OSError as e:
+            self.log(f"[SHAPE] calibration not saved: {e}")
+
+    def add_sample(self, d_mm):
+        """the object now held is a CYLINDER of diameter d_mm: store the pads, refit the geometry"""
+        if not self.last_pads or len(self.last_pads) < 2:
+            self.log("[SHAPE] calibration: need >= 2 touching pads in HOLD")
+            return False
+        self.samples.append(dict(d=float(d_mm), pads=self.last_pads, axis=self.last_axis))
+        self._fit()
+        self._save()
+        return True
+
+    def _fit(self):
+        best = None
+        scales = [1.0] if len({s["d"] for s in self.samples}) < 2 else np.linspace(0.6, 1.6, 21)
+        for sc in scales:
+            for dp in np.linspace(-30, 30, 121):
+                self.G.scale, self.G.dphi = float(sc), float(dp)
+                err = 0.0
+                for s in self.samples:
+                    P, N = self._pads3d(s["pads"])
+                    A = np.array(s["axis"], float) if s.get("axis") is not None else None
+                    _, R, _ = fit_center(P, N, A)
+                    err += (R - s["d"] / 2.0) ** 2
+                if best is None or err < best[0]:
+                    best = (err, float(sc), float(dp))
+        _, self.G.scale, self.G.dphi = best
+        rl = [s["d"] / 2.0 / p["loc"]["r_mm"] for s in self.samples for p in s["pads"]
+              if p.get("loc") and p["loc"]["kind"] == "line" and p["loc"]["r_mm"] < 100]
+        self.G.k_loc = float(np.median(rl)) if rl else 1.0
+        rms = math.sqrt(best[0] / len(self.samples))
+        self.log(f"[SHAPE] calibrated from {len(self.samples)} object(s): flex offset {self.G.dphi:+.1f} deg, "
+                 f"scale {self.G.scale:.2f}, gel radius x{self.G.k_loc:.2f}  (radius error {rms:.1f} mm)")
+
+    # ---- estimate ------------------------------------------------------------------------------------
+    def reset(self):
+        self.est, self.t_last, self.last_pads, self.last_axis, self.said = None, None, None, None, ""
+
+    def _pads3d(self, pads):
+        P, N = [], []
+        for p in pads:
+            c, fa, n, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
+            # contact point: the patch centre on the pad, pushed back by the gel depth
+            c = c + p["cy_mm"] * fa + p["cx_mm"] * u - p["depth"] * n
+            P.append(c)
+            N.append(n)
+        return np.array(P), np.array(N)
+
+    def update(self, now, S, grids, tilt_axis=None):
+        """S = the twin state (fingers, layout), grids = {finger id: depth map mm} of the touching pads."""
+        fingers = S.get("fingers") or []
+        layout = S.get("layout") or [90, 210, 330]
+        for k, f in enumerate(fingers):
+            if f.get("open_deg") is not None and f["id"] not in self.G.ref:
+                self.G.ref[f["id"]] = (f["open_deg"], f["closed_deg"])
+        pads = []
+        for k, f in enumerate(fingers):
+            if not f.get("contact") or f.get("flex_deg") is None:
+                continue
+            loc = local_shape(grids.get(f["id"]), self.G.pad_w, self.G.pad_h)
+            cx_mm = float(np.clip(f.get("cx") or 0.0, -1, 1)) * self.G.pad_w / 2.0
+            cy_mm = float(np.clip(f.get("cy") or 0.0, -1, 1)) * self.G.pad_h / 2.0
+            pads.append(dict(id=f["id"], servo=float(f["flex_deg"]), th=float(layout[k % len(layout)]),
+                             rot=float(f.get("rot_deg") or 0.0), cx_mm=cx_mm, cy_mm=-cy_mm,
+                             depth=float(f.get("depth") or 0.0), loc=loc))
+        if not pads:
+            if self.est is not None and self.t_last is not None and now - self.t_last > 0.6:
+                self.reset()
+            return self.out()
+        self.t_last = now
+        P, N = self._pads3d(pads)
+        locs = [p["loc"] for p in pads if p["loc"]]
+        votes = {"line": 0.0, "point": 0.0, "flat": 0.0}
+        for L in locs:
+            votes[L["kind"]] += 1.0 + (min(L["elong"], 4.0) - 1.6 if L["kind"] == "line" else 0.0)
+        # the object axis: fused by object_tilt, else from the pads' long patch axes
+        A = None
+        if tilt_axis is not None:
+            A = np.asarray(tilt_axis, float)
+        else:
+            acc = np.zeros(3)
+            for p, (c, n) in zip(pads, zip(P, N)):
+                L = p["loc"]
+                if L and L["kind"] == "line":
+                    _, fa, n_, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
+                    a_ = math.radians(L["theta"])
+                    v = math.cos(a_) * u + math.sin(a_) * fa
+                    acc += v if (acc @ v) >= 0 else -v
+            A = acc / np.linalg.norm(acc) if np.linalg.norm(acc) > 1e-6 else None
+        r_loc = {k_: [self.G.k_loc * L["r_mm"] for L in locs if L["kind"] == k_ and L["r_mm"] < 200]
+                 for k_ in ("line", "point")}
+        shape, R_p, rms, cen = "unknown", None, None, None
+        if votes["flat"] >= max(votes["line"], votes["point"]) and votes["flat"] > 0:
+            shape = "box"
+        elif votes["line"] >= votes["point"] and (votes["line"] > 0 or A is not None):
+            shape = "cylinder"
+        elif votes["point"] > 0:
+            shape = "sphere"
+        if len(pads) >= 2:
+            cs, Rs, es = fit_center(P, N)
+            if A is not None:
+                cc, Rc, ec = fit_center(P, N, A)
+            else:
+                cc, Rc, ec = cs, Rs, es
+            if shape == "unknown":
+                shape = "cylinder" if ec < 0.7 * es else "sphere"
+            cen, R_p, rms = (cc, Rc, ec) if shape in ("cylinder", "box") else (cs, Rs, es)
+            if shape == "box" and len(pads) >= 2:
+                # a flat face on each pad: width = distance between opposite pads along the normal
+                cen = P.mean(0)
+                R_p = float(np.mean([abs((P[i] - cen) @ N[i]) for i in range(len(pads))]))
+        # combine with the gel radius (small objects)
+        key = "line" if shape == "cylinder" else "point" if shape == "sphere" else None
+        R_g = float(np.median(r_loc[key])) if key and r_loc[key] else None
+        if shape in ("cylinder", "sphere") and R_g is not None and R_g < 2.5 and (R_p is None or R_p < 6):
+            shape = "edge"
+        Rs_, ws_ = [], []
+        if R_p is not None and R_p > 0:
+            Rs_.append(R_p)
+            ws_.append(1.0 / (3.0 + (rms or 0.0)) ** 2)
+        if R_g is not None and shape != "box":
+            Rs_.append(R_g)
+            ws_.append(1.0 / (0.35 * R_g) ** 2)
+        R = float(np.average(Rs_, weights=ws_)) if Rs_ else None
+        conf = min(1.0, 0.25 * len(pads) + 0.15 * len(locs) + (0.2 if R_p is not None and R_g is not None
+                                                                and abs(R_p - R_g) < 0.4 * max(R_p, R_g) else 0.0))
+        if shape == "unknown" or R is None:
+            conf *= 0.3
+        # length along the axis (cylinder): the extent of the contacts along it, a lower bound
+        length = None
+        if shape == "cylinder" and A is not None:
+            proj = P @ A
+            length = float(proj.max() - proj.min() + max(self.G.pad_h, self.G.pad_w))
+        e = self.est
+        a = 1.0 if e is None or e["shape"] != shape else min(1.0, 0.05 / self.tau)
+        if e is None or e["shape"] != shape or R is None or e.get("r_mm") is None:
+            self.est = dict(shape=shape, r_mm=R, conf=conf, n=1)
+        else:
+            e["r_mm"] = (1 - a) * e["r_mm"] + a * R
+            e["conf"] = (1 - a) * e["conf"] + a * conf
+            e["n"] += 1
+        self.est.update(centre=None if cen is None else [float(v) for v in cen],
+                        axis=None if A is None else [float(v) for v in A], rms=rms, r_prop=R_p, r_gel=R_g,
+                        length=length, pads=len(pads), kinds=[L["kind"] for L in locs],
+                        phis={p["id"]: round(self.G.phi(p["id"], p["servo"]), 1) for p in pads})
+        self.last_pads = pads
+        self.last_axis = None if A is None else [float(v) for v in A]
+        return self.out()
+
+    def out(self):
+        e = self.est
+        if not e or e.get("r_mm") is None:
+            return dict(valid=False, shape="unknown", text="object  not held" if not e else "object  ?")
+        d = 2.0 * e["r_mm"]
+        txt = {"cylinder": f"CYLINDER  diam {d:.0f} mm", "sphere": f"SPHERE  diam {d:.0f} mm",
+               "box": f"BOX  width {d:.0f} mm", "edge": "EDGE / CORNER",
+               "unknown": f"?  ~{d:.0f} mm"}[e["shape"]]
+        lab = label(e["shape"], d)
+        return dict(valid=True, shape=e["shape"], d_mm=round(d, 1), r_mm=round(e["r_mm"], 2),
+                    conf=round(e["conf"], 2), centre=e.get("centre"), axis=e.get("axis"),
+                    length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
+                    kinds=e.get("kinds"), phis=e.get("phis"), label=lab,
+                    text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %",
+                    geom=dict(palm_r=self.G.palm_r, finger_l=self.G.finger_l))
+
+    def announce(self, mode):
+        """one terminal line when the estimate in HOLD settles / changes"""
+        o = self.out()
+        if not o["valid"] or mode != "HOLD":
+            return None
+        key = f"{o['shape']}:{round(o['d_mm'] / 2.0)}"
+        if key == self.said:
+            return None
+        self.said = key
+        rp, rg = o.get("r_prop"), o.get("r_gel")
+        return (f"[OBJECT] {o['text']}  | fingers say diam "
+                + (f"{2 * rp:.0f}" if rp else "-") + " mm, gels say " + (f"{2 * rg:.0f}" if rg else "-")
+                + f" mm | pads {o['pads']} {o['kinds']}")
+
+
+# ---------------------------------------------------------------------------------------------------------
+def _synth(G, shape, R, layout=(90, 210, 330), rows=24, cols=24, axis_tilt=0.0):
+    """synthetic grasp: fingers close on a centred object -> twin state + depth maps"""
+    fingers, grids = [], {}
+    for k, th in enumerate(layout):
+        fid = k + 1
+        G.ref[fid] = (0.0, -60.0)
+        best = None
+        for sd in np.linspace(0, -80, 1601):                 # flex until the pad is tangent to the object
+            c, fa, n, u = G.pad(fid, sd, th, 0.0)
+            ctr = c - 0.4 * n + R * n                        # where the object's centre would be (depth 0.4)
+            e = math.hypot(ctr[0], ctr[1])
+            if best is None or e < best[0]:
+                best = (e, sd)
+        sd = best[1]
+        yy, xx = np.mgrid[0:rows, 0:cols].astype(np.float32)
+        X = (xx - (cols - 1) / 2.0) * G.pad_w / cols
+        Y = -(yy - (rows - 1) / 2.0) * G.pad_h / rows
+        dpk = 0.4
+        if shape == "cylinder":
+            a_ = math.radians(90.0 + axis_tilt)
+            dperp = -X * math.sin(a_) + Y * math.cos(a_)
+            g = np.maximum(0.0, dpk - dperp ** 2 / (2 * R))
+        else:
+            g = np.maximum(0.0, dpk - (X ** 2 + Y ** 2) / (2 * R))
+        grids[fid] = g.astype(np.float32)
+        fingers.append(dict(id=fid, contact=True, flex_deg=float(sd), open_deg=0.0, closed_deg=-60.0,
+                            rot_deg=0.0, cx=0.0, cy=0.0, depth=dpk))
+    return dict(fingers=fingers, layout=list(layout)), grids
+
+
+if __name__ == "__main__":
+    G = Geom()
+    ok = True
+    for shape, R in (("cylinder", 5.0), ("cylinder", 30.0), ("sphere", 20.0), ("sphere", 35.0)):
+        S, grids = _synth(G, shape, R)
+        os_ = ObjectShape(Geom(), log=lambda *a: None)
+        os_.samples = []
+        os_.G.dphi, os_.G.scale, os_.G.k_loc = 0.0, 1.0, 1.0
+        for t in range(10):
+            o = os_.update(t * 0.05, S, grids)
+        good = o["valid"] and o["shape"] == shape and abs(o["d_mm"] - 2 * R) < 0.35 * 2 * R + 3
+        ok &= good
+        print(f"{shape:8s} diam {2 * R:5.1f} -> {o['shape']:8s} diam {o['d_mm']:5.1f}  "
+              f"(fingers {2 * (o['r_prop'] or 0):.1f}, gels {2 * (o['r_gel'] or 0):.1f})  {o['label']}  "
+              + ("OK" if good else "FAIL"))
+    print("self-test", "OK" if ok else "FAILED")

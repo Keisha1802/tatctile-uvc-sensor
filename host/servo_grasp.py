@@ -123,6 +123,15 @@ Options:
                      finger, and sent as JSON with --twin-udp=HOST:PORT (schema in twin_view.py).
                      3-D MOUSE on the twin hand: left drag rotate, right drag / Ctrl+drag pan, wheel zoom
                      (towards the cursor), Shift+wheel tilt, double-click reset; keys [ ] - = v still work.
+  OBJECT SHAPE + SIZE (object_shape.py): from touch alone, like grasping with the eyes closed. The finger angles
+                     put every touching pad (contact point + normal) into one 3-D hand frame -> a sphere / cylinder
+                     fit gives the centre and radius; each gel's depth map gives the patch shape (line = cylinder,
+                     round = sphere, flat = box) and the local curvature radius (best for small objects: pens).
+                     Both are fused and smoothed during the grasp -> "CYLINDER diam 10 mm (pen / marker)" in the
+                     twin (drawn at its size and axis) and as [OBJECT] in the terminal at HOLD.
+                     --hand-mm=PALM_R,FINGER_L (default 40,40: palm centre -> flexion axis, flexion axis -> pad
+                     centre)  --pad-mm=W,H (gel 20,15). CALIBRATE: --known-mm=D, grasp a cylinder of diameter D,
+                     key y in HOLD (repeat with a 2nd diameter) -> host/object_shape_calib.json.
                      twin_viewer.py shows / records / replays it anywhere, also from a grasp CSV log.
                      --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=1,1,1
   --mounted          the object is FIXED (wall / table mount): touching fingers wait at a light touch
@@ -322,6 +331,7 @@ from wrist_torsion import WristTorsion
 import twin_view
 from load_estimator import LoadEstimator, LoadGrip
 from object_tilt import ObjectTilt
+from object_shape import ObjectShape, Geom as ShapeGeom
 
 N = fw.N
 LIM = np.array([l - 2 for l in fw.LIMIT_DEG], float)
@@ -3404,6 +3414,18 @@ def main():
         st["psets"].append(PSET[0])
     par_setup()
     st["tiltobj"] = ObjectTilt(log=note)
+    # OBJECT SHAPE + SIZE from touch (object_shape.py): finger kinematics + the three gel maps
+    hm_ = [float(v) for v in str(opt(args, "hand-mm", "40,40", str)).split(",")]
+    pm_ = [float(v) for v in str(opt(args, "pad-mm", "20,15", str)).split(",")]
+    SG = ShapeGeom(palm_r=hm_[0], finger_l=hm_[1], pad_w=pm_[0], pad_h=pm_[1])
+    try:                                                 # flexion reference: the circular grip's open / closed
+        bp_ = json.load(open(base_json))
+        for g in fingers:
+            SG.ref[g["id"]] = (float(bp_["open"][g["j"]]), float(bp_["closed"][g["j"]]))
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    st["shapeobj"] = ObjectShape(SG, log=note)
+    known_mm = opt(args, "known-mm", 0.0)
     tmap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "tilt_map.json")
     if "--tilt-relearn" in args and os.path.exists(tmap_path):
         os.remove(tmap_path)
@@ -4105,6 +4127,23 @@ def main():
         else:
             st["tiltinfo"] = dict(valid=False, deg=None, spread=0.0, zeroed=bool(TO.zero), pads={})
         TS["tilt"] = st["tiltinfo"]
+        SO = st["shapeobj"]
+        gall_ = {}
+        for g in fingers:                                    # every touching pad's gel map (shape + size)
+            gl_ = g.get("grid_last")
+            if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 1.0 and not g.get("offpad"):
+                gall_[g["id"]] = twin_view.decode_grid(gl_[0])
+        ti_ = st["tiltinfo"]
+        TS["shape"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") else None)
+        u_tw = 0.82 / SO.G.palm_r                            # twin units per mm (finger base radius = 0.82)
+        TS["geom"] = dict(palm_r=SO.G.palm_r, finger_l=SO.G.finger_l, u=u_tw)
+        for f_ in TS["fingers"]:                             # the twin uses the same kinematics as the estimate
+            if f_.get("flex_deg") is not None:
+                f_["phi_deg"] = round(SO.G.phi(f_["id"], f_["flex_deg"]), 2)
+                f_["len"] = round(SO.G.finger_l * u_tw + 0.187, 4)
+        ann_ = SO.announce(st["mode"])
+        if ann_:
+            note(ann_)
         if twin_udp is not None:
             try:
                 twin_sock.sendto(json.dumps(TS).encode(), twin_udp)
@@ -4222,6 +4261,12 @@ def main():
                 st["msg"] = "grip change blocked: clear the fingers, then click a grip type (or p)"
             else:
                 start("OPEN", "opening")
+        elif k == ord("y"):                                          # object shape: calibrate with a known object
+            if known_mm > 0 and st["mode"] == "HOLD":
+                if st["shapeobj"].add_sample(known_mm):
+                    note(f"[SHAPE] sample: a {known_mm:.1f} mm cylinder is held now")
+            else:
+                note("[SHAPE] calibrate: start with --known-mm=DIAMETER, grasp that cylinder, press y in HOLD")
         elif k == ord("k"):                                          # object tilt: this is straight
             st["tilt_auto"] = st["tiltobj"].zero_now("key k")
         elif k == ord("p"):                                          # next grip type (pose set)
