@@ -2932,6 +2932,15 @@ def main():
     twin_mode = opt(args, "twin", "side", str)           # side (next to the panel) | window (own window) | off
     twin_layout = [float(x) for x in opt(args, "twin-layout", "90,210,330", str).split(",")]
     twin_sign = [float(x) for x in opt(args, "twin-rot-sign", "1,1,1", str).split(",")]
+    # rotation 0 in the twin = the CIRCULAR grip's open pose (pads facing the hand axis, as in the CAD file),
+    # whatever grip type is active (log 3 Dec: the raw -55..-70 deg turned every pad sideways)
+    try:
+        _bp = json.load(open(base_json))
+        rot_zero = {j_: float(_bp["open"][j_]) for j_ in range(N // 2, N)}
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        rot_zero = {}
+    if opt(args, "twin-rot-zero", "", str):                # --twin-rot-zero=ID4,ID5,ID6 (servo deg)
+        rot_zero = {N // 2 + i_: float(v_) for i_, v_ in enumerate(str(opt(args, "twin-rot-zero", "", str)).split(","))}
     twin_pad = opt(args, "twin-pad", "", str)            # how the sensor image lies on the pad: swap,flipx,flipy
     twin_w = int(opt(args, "twin-width", 640))
     twin_hz = opt(args, "twin-hz", 15.0)                 # GUI redraw rate of the twin (the UDP stream: every loop)
@@ -2954,7 +2963,7 @@ def main():
             m = (g.get("raw") or {}).get("msg") or {}
             rj = rot_map.get(g["id"])
             ra = st["servo"][rj - 1][0] if rj and rj - 1 < len(st["servo"]) else None
-            rot = ((ra - (0.0 if REL[0] else P_open[rj - 1])) * twin_sign[k % len(twin_sign)]
+            rot = ((ra - rot_zero.get(rj - 1, 0.0 if REL[0] else P_open[rj - 1])) * twin_sign[k % len(twin_sign)]
                    if ra is not None else 0.0)              # pose set (parallel): the real turn from zero
             touch = bool(g["contact"])
             if m.get("grid"):
