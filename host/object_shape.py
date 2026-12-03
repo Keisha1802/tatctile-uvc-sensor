@@ -359,6 +359,29 @@ class ObjectShape:
                 v[3] += 1
                 v[5] = now
 
+    def _mem_carve(self, fid, c0, fa, n, u, depth_mm):
+        """FREE-SPACE CARVING: the volume a pad now occupies (and everything behind its face, the finger)
+        cannot hold the object. While a finger closes, the memory got gel points at every earlier pad position
+        (a smear along the closing direction, not the object): every memory voxel that lies BEHIND the pad's
+        current face, inside its footprint, is removed. Only when the pad moved (> 0.7 mm), so HOLD costs nothing."""
+        last = self._pad_last.get(fid)
+        if last is not None and float(np.linalg.norm(c0 - last)) < 0.7:
+            return 0
+        self._pad_last[fid] = np.array(c0, float)
+        if not self.mem:
+            return 0
+        keys = list(self.mem.keys())
+        V = self.mem.values()
+        P = np.array([v[0] for v in V]) / np.maximum(np.array([v[2] for v in V])[:, None], 1e-9)
+        d = P - c0
+        behind = d @ n                                   # < 0: behind the face (towards the finger)
+        hw, hh = 0.5 * self.G.pad_w + 2.0, 0.5 * self.G.pad_h + 2.0
+        kill = ((behind < -(depth_mm + 1.0)) & (behind > -60.0)
+                & (np.abs(d @ u) < hw) & (np.abs(d @ fa) < hh))
+        for i in np.nonzero(kill)[0]:
+            del self.mem[keys[i]]
+        return int(kill.sum())
+
     def mem_points(self):
         """the reconstructed surface: (points k x 3, unit normals k x 3, weights k, finger ids k)"""
         if not self.mem:
@@ -416,6 +439,8 @@ class ObjectShape:
         # TACTILE MEMORY of the whole grasp: every gel point ever felt, in the hand frame, merged in 1 mm voxels
         # (sum of points / normals / weights per voxel) -> the object surface reconstructs while it is held
         self.mem = {}                                    # voxel -> [p_sum(3), n_sum(3), w_sum, count, fid, t_last]
+        self._pad_last = {}                              # finger id -> pad centre at the last carving
+        self.carved = 0
 
     def _pads3d(self, pads):
         P, N = [], []
@@ -517,6 +542,15 @@ class ObjectShape:
         # THE GEL SURFACES AS ONE 3-D POINT CLOUD (all cells of all touching pads, kept for keep_s while the
         # grasp goes on: contacts accumulate as the fingers close / the pads move)
         for p in pads:
+            # every pad (touching or not) carves the space it sweeps through out of the memory
+            try:
+                c0_, fa_, n_, u_ = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
+                g_ = grids.get(p["id"])
+                self.carved += self._mem_carve(p["id"], np.asarray(c0_, float), np.asarray(fa_, float),
+                                               np.asarray(n_, float), np.asarray(u_, float),
+                                               float(np.max(g_)) if g_ is not None and np.size(g_) else 0.0)
+            except (KeyError, TypeError, ValueError):
+                pass
             pc_ = pad_cloud(self.G, p, grids.get(p["id"]), S.get("pad_map") or "")
             if pc_ is not None:                          # a cut patch (pad edge): its gradients are the edge's
                 w_ = pc_[2] * (0.25 if (p["loc"] or {}).get("cut") else 1.0)
