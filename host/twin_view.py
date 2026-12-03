@@ -368,14 +368,49 @@ def pad_corners(f, th_deg, rows, cols, pad_map="", size=0.34):
     return np.stack([TL, TR, BR, BL]), c0, ax_v, ax_u, n, hu, hv
 
 
-def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0, 0.0)):
+def _wire(cam, items, oc, r_, kind, Ax, Lh, col):
+    """wireframe sphere (3 rings) / cylinder (5 rings + 8 lines + axis) / box, painter items"""
+    t = np.linspace(0, 2 * np.pi, 36)
+    if kind in ("cylinder", "edge") and Ax is not None:
+        e1 = np.cross(Ax, [0, 0, 1.0] if abs(Ax[2]) < 0.9 else [1.0, 0, 0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(Ax, e1)
+        for z_ in np.linspace(-Lh, Lh, 5):
+            q, d = cam.proj(oc + z_ * Ax + r_ * (np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2))
+            for i in range(len(t) - 1):
+                items.append((float(d[i]), 1, (q[i], q[i + 1]), col, 1))
+        for a_ in np.linspace(0, 2 * np.pi, 8, endpoint=False):
+            off = r_ * (math.cos(a_) * e1 + math.sin(a_) * e2)
+            q, d = cam.proj(np.stack([oc - Lh * Ax + off, oc + Lh * Ax + off]))
+            items.append((float(d.mean()), 1, (q[0], q[1]), col, 1))
+        q, d = cam.proj(np.stack([oc - Lh * Ax, oc + Lh * Ax]))
+        items.append((float(d.mean()), 1, (q[0], q[1]), AMBER, 1))
+    elif kind == "box":
+        cub = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float) * r_ + oc
+        cq, cd = cam.proj(cub)
+        for i in range(8):
+            for j in range(i + 1, 8):
+                if int(np.sum(np.abs(cub[i] - cub[j]) > 1e-9)) == 1:
+                    items.append((float(cd[i] + cd[j]) / 2, 1, (cq[i], cq[j]), col, 1))
+    else:
+        for e1, e2 in ((np.eye(3)[0], np.eye(3)[1]), (np.eye(3)[0], np.eye(3)[2]), (np.eye(3)[1], np.eye(3)[2])):
+            q, d = cam.proj(oc + r_ * (np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2))
+            for i in range(len(t) - 1):
+                items.append((float(d[i]), 1, (q[i], q[i + 1]), col, 1))
+
+
+def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0, 0.0), cloud=False):
     """3-D view of the hand: palm, fingers (flexion + rotation), every gel pad with its measured depth
     map on it, shear arrows, slip rings, the object estimated from the touching pads, the wrist torsion
     as an arc around the palm. Pads facing away from the viewer show their back."""
     cv2.rectangle(img, (x0, y0), (x0 + w, y0 + h), PANEL, -1)
     s3 = min(w / 3.1, h / 2.05) * float(np.clip(zoom, 0.3, 6.0))
     cam = Cam3(yaw, pitch, s3, x0 + w / 2.0 + pan[0], y0 + 0.5 * h + pan[1])
-    off = cam.proj(np.array([0.0, 0.0, 0.62]))[0] - cam.proj(np.zeros(3))[0]
+    SH0, ut0 = S.get("shape") or {}, (S.get("geom") or {}).get("u")
+    look = np.array([0.0, 0.0, 0.62])
+    if cloud and SH0.get("valid") and SH0.get("centre") is not None and ut0:
+        look = np.array(SH0["centre"], float) * ut0 + np.array([0.0, 0.0, 0.12])   # centred on the object
+    off = cam.proj(look)[0] - cam.proj(np.zeros(3))[0]
     cam.cx, cam.cy = cam.cx - off[0], cam.cy - off[1]                 # centre the scene on the fingertips
     sub = img[y0:y0 + h, x0:x0 + w]                                   # zoomed in: nothing drawn outside the box
     img = sub if (zoom > 1.0 or pan[0] or pan[1]) else img
@@ -384,7 +419,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     fingers = S.get("fingers") or []
     layout = S.get("layout") or [90, 210, 330]
     pmap = S.get("pad_map") or ""
-    items, centres, est_any = [], [], False
+    items, centres, est_any, pads_c = [], [], False, []
     Ti = S.get("tilt") or {}
     TP = {int(k_): v_ for k_, v_ in (Ti.get("pads") or {}).items()}
     TZ = {int(k_): v_ for k_, v_ in (Ti.get("zero") or {}).items()}
@@ -447,6 +482,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
             items.append((float(pdp.max()) + 0.3, 1, (pa[0], pa[1]), (250, 250, 250), 2))
         if f.get("contact"):
             centres.append(pc + 0.2 * pn)
+            pads_c.append((pc + 0.03 * pn, col))
             cx, cy = float(np.clip(f.get("cx") or 0.0, -1, 1)), float(np.clip(f.get("cy") or 0.0, -1, 1))
             cpt = pc - cy * 0.5 * hv * av + cx * 0.5 * hu * au + 0.03 * pn
             sx, sy = float(np.clip(f.get("shear_x") or 0.0, -6, 6)), float(np.clip(f.get("shear_y") or 0.0, -6, 6))
@@ -480,7 +516,29 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
         op, od = cam.proj(oc)
         kind_ = SH.get("shape")
         ocol = (205, 200, 190)
-        if kind_ in ("cylinder", "edge") and (SH.get("axis") is not None or A is not None):
+        if cloud:
+            # COMBINED VIEW: the hand + every gel cell as a 3-D point (finger colour, normal) + the fitted object
+            # as wireframe + a dashed line from each touching pad to the object centre (the pad <-> object relation)
+            Ax = np.array(SH["axis"], float) if SH.get("axis") is not None else A
+            if Ax is not None:
+                Ax = Ax / max(1e-6, float(np.linalg.norm(Ax)))
+            Lh = 0.5 * max(float(SH.get("length") or 0.0) * ut, 4.0 * r_, 0.6)
+            _wire(cam, items, oc, r_, kind_, Ax, Lh, (215, 215, 215))
+            for pcp, colp in pads_c:
+                for a_, b_ in ((0.0, 0.2), (0.3, 0.5), (0.6, 0.8)):
+                    q, d = cam.proj(np.stack([pcp + a_ * (oc - pcp), pcp + b_ * (oc - pcp)]))
+                    items.append((float(d.mean()) + 0.3, 1, (q[0], q[1]), colp, 1))
+            items.append((float(od) + 0.4, 2, op, (240, 240, 240), (3.0, 1.0)))
+            for q_ in SH.get("cloud") or []:
+                p3 = np.array(q_[:3], float) * ut + np.array([0.0, 0.0, 0.12])
+                n3 = np.array(q_[4:7], float) if len(q_) >= 7 else np.zeros(3)
+                q, d = cam.proj(np.stack([p3, p3 + 0.06 * n3]))
+                colq = FCOL[(int(q_[3]) - 1) % 3]
+                # on top of the pads (the gel IS where they are): drawn after the hand
+                items.append((100.0 + float(d[0]), 2, q[0], colq, (max(1.8, 0.014 * cam.s), 1.0)))
+                if np.any(n3):
+                    items.append((100.0 + float(d.mean()), 1, (q[0], q[1]), tuple(int(0.6 * c) for c in colq), 1))
+        elif kind_ in ("cylinder", "edge") and (SH.get("axis") is not None or A is not None):
             Ax = np.array(SH["axis"], float) if SH.get("axis") is not None else A
             Ax = Ax / max(1e-6, float(np.linalg.norm(Ax)))
             deg_ = float(Ti.get("deg") or 0.0) if Ti.get("valid") else 0.0
@@ -502,7 +560,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
                         items.append((float(cd[i_] + cd[j_]) / 2, 1, (cq[i_], cq[j_]), ocol, 2))
         else:
             items.append((float(od), 2, op, ocol, (max(4.0, r_ * cam.s), 0.45)))
-        for q_ in SH.get("cloud") or []:                      # the gel surfaces as 3-D points (per finger colour)
+        for q_ in ([] if cloud else SH.get("cloud") or []):                      # the gel surfaces as 3-D points (per finger colour)
             qp, qd = cam.proj(np.array(q_[:3], float) * ut + np.array([0.0, 0.0, 0.12]))
             items.append((float(qd) + 0.2, 2, qp, FCOL[(int(q_[3]) - 1) % 3], (max(1.5, 0.012 * cam.s), 1.0)))
         obj_txt = SH.get("text") or "object"
@@ -792,9 +850,21 @@ def render(S, w=640, h=700, view=None):
     top_h = h - 34 - n * (card_h + 6) - 6
     if view.get("top", "3d") == "2d":
         draw_top(img, S, 8, 32, w - 16, top_h)
-    elif view.get("top") == "cloud":
-        draw_cloud3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),
-                     view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)))
+    elif view.get("top") == "cloud":                    # the hand + the point cloud + the fitted object
+        draw_hand3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),
+                    1.6 * view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)), cloud=True)
+        SH_ = S.get("shape") or {}
+        pts_ = SH_.get("cloud") or []
+        ids_ = [int(q[3]) for q in pts_]
+        _put(img, "HAND + POINT CLOUD  (gel cells as 3-D points, - - pad to object centre)   v = next view",
+             18, 32 + 34, DIM, 0.38)
+        for i_, idv in enumerate(sorted(set(ids_))):
+            _put(img, f"ID{idv}  {ids_.count(idv)} pts", w - 110, 32 + 54 + 16 * i_, FCOL[(idv - 1) % 3], 0.42)
+        if SH_.get("valid"):
+            _put(img, f"{SH_.get('cloud_n', len(pts_))} points fused   fit residual "
+                 + (f"{SH_['rms']:.2f} mm" if SH_.get("rms") is not None else "-")
+                 + f"   fingers {2 * (SH_.get('r_prop') or 0):.1f} / gels {2 * (SH_.get('r_gel') or 0):.1f} mm",
+                 18, 32 + 82, DIM, 0.38)
     else:
         draw_hand3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),
                     view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)))
