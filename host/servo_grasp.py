@@ -994,7 +994,17 @@ def main():
                 nm = "normal" if path == base_json else os.path.basename(path)[len("servo_grasp_"):-5]
                 out[nm] = (path, np.array(p_["open"], float), np.array(p_["closed"], float))
                 sets_path[nm] = path
-        # every grip type keeps ITS OWN finger poses (ID1-3), e.g. PUSH: only ID2 closes, ID1 / ID3 parked
+        # ID1-3 close along the CIRCULAR grip's (tuned) open / closed poses in every grip type, as before;
+        # only a finger that a grip type PARKS (its open == closed, e.g. PUSH ID1 / ID3, 2F ID2) keeps its own
+        # angle and stays there
+        if "normal" in out:
+            _, Pn_o, Pn_c = out["normal"]
+            for nm, (path, Po_, Pc_) in out.items():
+                if nm == "normal":
+                    continue
+                for j_ in range(N // 2):
+                    if abs(Pc_[j_] - Po_[j_]) > 2.0:     # a closing finger: the circular grip's poses
+                        Po_[j_], Pc_[j_] = Pn_o[j_], Pn_c[j_]
         return out
     if not moving:
         sys.exit("[ERROR] open and closed poses are (almost) the same; teach them again")
@@ -4174,7 +4184,18 @@ def main():
 
         TS = twin_state()
         SO = st["shapeobj"]
-        if SO.G.model is not None:                           # the real linkage: every joint point for the twin
+        # PERCEPTION at <= 10 Hz (CAD poses, camera orientation, object shape): the control loop keeps its rate
+        perc = now - st.get("t_perc", -9.0) >= 0.1
+        if perc:
+            st["t_perc"] = now
+        cad_cache = st.setdefault("cad_cache", {})
+        if SO.G.model is not None and not perc:
+            u_tw = 1.0 / 60.0
+            TS["geom"] = dict(model=True, u=u_tw, z0=-PALM_Z * u_tw, pad_w=SO.G.pad_w, pad_h=SO.G.pad_h)
+            for f_ in TS["fingers"]:
+                if f_["id"] in cad_cache and f_.get("flex_deg") is not None:
+                    f_["cad"] = cad_cache[f_["id"]]
+        elif SO.G.model is not None:                         # the real linkage: every joint point for the twin
             u_tw = 1.0 / 60.0
             TS["geom"] = dict(model=True, u=u_tw, z0=-PALM_Z * u_tw, pad_w=SO.G.pad_w, pad_h=SO.G.pad_h)
             lay_ = TS.get("layout") or [90, 210, 330]
@@ -4189,6 +4210,7 @@ def main():
                                       [round(float(x_), 3) for x_ in F_["pad"][3]]],
                                  tip=[r1(c_) for c_ in F_["tip"]], base=[r1(c_) for c_ in F_["base"]],
                                  dcrank=float(F_["dcrank"]))
+                cad_cache[f_["id"]] = f_["cad"]
         else:
             u_tw = 0.82 / SO.G.palm_r                        # twin units per mm (finger base radius = 0.82)
             TS["geom"] = dict(palm_r=SO.G.palm_r, finger_l=SO.G.finger_l, u=u_tw)
@@ -4198,7 +4220,7 @@ def main():
                     f_["len"] = round(SO.G.finger_l * u_tw + 0.187, 4)
         # CAMERA-ON-PAD ORIENTATION (Bayesian): every frame with whole contacts on >= 2 pads is evidence
         CB = st["orient"]
-        if SO.G.model is not None and st["mode"] in ("GRASP", "HOLD", "ACTIVE"):
+        if perc and SO.G.model is not None and st["mode"] in ("GRASP", "HOLD", "ACTIVE"):
             ev_ = []
             for f_ in TS["fingers"]:
                 g_ = next((g for g in fingers if g["id"] == f_["id"]), None)
@@ -4244,15 +4266,17 @@ def main():
         TS["tilt"] = st["tiltinfo"]
         SO = st["shapeobj"]
         gall_ = {}
-        for g in fingers:                                    # every touching pad's gel map (shape + size)
+        for g in (fingers if perc else []):                  # every touching pad's gel map (shape + size)
             gl_ = g.get("grid_last")
             if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 1.0 and not g.get("offpad"):
                 gall_[g["id"]] = to_pad_(g["id"], twin_view.decode_grid(gl_[0]))
         ti_ = st["tiltinfo"]
         # the CAD pads are fed to the tilt fusion too (it reads f["cad"]); the shape uses its own patch axes
         # + the camera-on-pad map the tilt learned
-        TS["shape"] = st["shapeinfo"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") and SO.G.model is None else None,
-                                theta_map=st["tiltobj"].map)       # (identity for the Bayes-mapped cameras)
+        if perc:
+            st["shapeinfo"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") and SO.G.model is None else None,
+                                        theta_map=st["tiltobj"].map)   # (identity for the Bayes-mapped cameras)
+        TS["shape"] = st.get("shapeinfo") or {}
         ann_ = SO.announce(st["mode"])
         if ann_:
             note(ann_)
