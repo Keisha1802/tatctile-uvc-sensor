@@ -642,7 +642,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     # the fitted object in the middle only when asked (key b) and settled (HOLD, or confident) - no flicker
     # (4 Dec 04:30: a big translucent slab drawn over the hand while still grasping, from ONE pad -> only in
     # HOLD, with >= 2 pads on the object, as a light wireframe)
-    show_obj = obj and S.get("mode") == "HOLD" and int(SH.get("pads") or 0) >= 2
+    show_obj = obj and S.get("mode") == "HOLD" and int(SH.get("pads") or 0) >= 2 and bool(SH.get("measured"))
     if SH.get("valid") and SH.get("centre") is not None and ut and SH.get("r_mm") and show_obj:
         # the OBJECT AS RECOGNISED (object_shape.py): its shape and size from the finger angles + the gels
         oc = np.array(SH["centre"], float) * ut + np.array([0.0, 0.0, zoff])
@@ -947,9 +947,7 @@ def draw_cloud3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0
         yy += 18
     if SH.get("valid"):
         _put(img, SH.get("text", ""), x0 + 10, y0 + h - 30, (120, 230, 250), 0.5)
-        _put(img, f"{SH.get('cloud_n', len(pts))} surface points in the grasp memory   fit residual "
-             + (f"{SH['rms']:.2f} mm" if SH.get("rms") is not None else "-")
-             + f"   fingers {2 * (SH.get('r_prop') or 0):.1f} / gels {2 * (SH.get('r_gel') or 0):.1f} mm",
+        _put(img, f"{SH.get('cloud_n', len(pts))} surface points in the grasp memory",
              x0 + 10, y0 + h - 10, DIM, 0.4)
     _put(img, f"scale: {2 * ext:.0f} mm across", x0 + w - 160, y0 + 18, DIM, 0.38)
 
@@ -989,9 +987,7 @@ def render(S, w=640, h=700, view=None):
         for i_, idv in enumerate(sorted(set(ids_))):
             _put(img, f"ID{idv}  {ids_.count(idv)} pts", w - 110, 32 + 54 + 16 * i_, FCOL[(idv - 1) % 3], 0.42)
         if SH_.get("valid"):
-            _put(img, f"{SH_.get('cloud_n', len(pts_))} surface points in the grasp memory   fit residual "
-                 + (f"{SH_['rms']:.2f} mm" if SH_.get("rms") is not None else "-")
-                 + f"   fingers {2 * (SH_.get('r_prop') or 0):.1f} / gels {2 * (SH_.get('r_gel') or 0):.1f} mm",
+            _put(img, f"{SH_.get('cloud_n', len(pts_))} surface points in the grasp memory",
                  18, 32 + 82, DIM, 0.38)
     else:
         draw_hand3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),

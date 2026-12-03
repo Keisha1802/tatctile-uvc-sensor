@@ -837,24 +837,29 @@ class ObjectShape:
         e = self.est
         if not e or e.get("r_mm") is None:
             return dict(valid=False, shape="unknown", text="object  not held" if not e else "object  ?")
-        d = 2.0 * e["r_mm"]
-        txt = {"cylinder": f"CYLINDER  diam {d:.0f} mm", "sphere": f"SPHERE  diam {d:.0f} mm",
-               "box": f"BOX  width {d:.0f} mm", "edge": "EDGE / CORNER",
-               "unknown": f"SHAPE ?  ~{d:.0f} mm across (contacts too light / at the pad edges)"}[e["shape"]]
+        # SIZE only when it is MEASURED: between two facing pads (width), or after a --known-mm calibration.
+        # The circle fit through 2-3 pad contacts was not reliable (4 Dec: 45 mm read 32, 109 for a parallel
+        # object) -> not shown at all otherwise
+        measured = bool(e.get("width")) or bool(getattr(self, "samples", None))
+        d = (e["width"][0] if e.get("width") else 2.0 * e["r_mm"])
+        sz = (lambda w: f"  {w} {d:.0f} mm") if measured else (lambda w: "")
+        txt = {"cylinder": "CYLINDER" + sz("diam"), "sphere": "SPHERE" + sz("diam"),
+               "box": "BOX" + sz("width"), "edge": "EDGE / CORNER",
+               "unknown": "SHAPE ?" + sz("across")}[e["shape"]]
         if e["shape"] == "unknown":                      # like a closed-eye guess: say the most likely one
             pc_ = {k: v for k, v in (e.get("p_class") or {}).items() if k in ("cylinder", "sphere", "box")}
             if pc_:
                 b_ = max(pc_, key=pc_.get)
-                txt = f"SHAPE ?  probably {b_.upper()} ({100 * pc_[b_]:.0f} %)  ~{d:.0f} mm across"
+                txt = f"SHAPE ?  probably {b_.upper()} ({100 * pc_[b_]:.0f} %)" + sz("across")
         if e.get("width"):                               # measured between two facing pads
-            txt += f"  | width {e['width'][0]:.0f} mm (ID{e['width'][1]}-ID{e['width'][2]} facing)"
+            txt += f"  (ID{e['width'][1]}-ID{e['width'][2]} facing)"
         if e.get("contact_len"):
             txt += f"  | contact {e['contact_len']:.0f} mm long"
         kn = e.get("known")
         if kn and kn[1] < MATCH:                         # a known object (touch memory)
             txt = f"{kn[0].upper()}  (felt like it, d {kn[1]:.1f})  |  " + txt
-        lab = label(e["shape"], d)
-        return dict(valid=True, shape=e["shape"], d_mm=round(d, 1), r_mm=round(e["r_mm"], 2),
+        lab = label(e["shape"], d) if measured else ""
+        return dict(valid=True, shape=e["shape"], d_mm=round(d, 1), r_mm=round(0.5 * d, 2), measured=measured,
                     conf=round(e["conf"], 2), centre=e.get("centre"), axis=e.get("axis"),
                     length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
                     kinds=e.get("kinds"), phis=e.get("phis"), label=lab, cloud=e.get("cloud") or [],
@@ -869,14 +874,12 @@ class ObjectShape:
         o = self.out()
         if not o["valid"] or mode != "HOLD":
             return None
-        key = f"{o['shape']}:{round(o['d_mm'] / 2.0)}"
+        key = f"{o['shape']}:{round(o['d_mm'] / 2.0) if o.get('measured') else ''}"
         if key == self.said:
             return None
         self.said = key
         rp, rg = o.get("r_prop"), o.get("r_gel")
-        return (f"[OBJECT] {o['text']}  | fingers say diam "
-                + (f"{2 * rp:.0f}" if rp else "-") + " mm, gels say " + (f"{2 * rg:.0f}" if rg else "-")
-                + f" mm | pads {o['pads']} {o['kinds']}"
+        return (f"[OBJECT] {o['text']}  | pads {o['pads']}"
                 + "".join(f" | {k_} {v_}" for k_, v_ in (o.get("cues") or {}).items()))
 
 
