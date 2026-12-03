@@ -978,6 +978,9 @@ def main():
     fast = opt(args, "fast", 45.0)                      # deg/s: free motion (approach to pre-grasp, open)
     fast_ramp = opt(args, "fast-ramp", 30.0)            # deg before the pre-grasp angle where the approach slows
     fast_min = opt(args, "fast-min", 20.0)              # deg/s at the end of the fast approach
+    ahead = opt(args, "ahead", 3.0)                     # deg: near the object a closing finger's target stays at
+                                                         # most this far ahead of where the servo IS (speed cap)
+    lag_slow = opt(args, "lag-slow", 4.0)               # deg: a servo lagging more than this slows the target
     fast_load = opt(args, "fast-load", 0.45)            # Nm: a finger in its fast approach that loads up (and
                                                          # rising) met the object EARLY -> slow at once
     accel = opt(args, "accel", 200.0)                   # deg/s^2: acceleration / braking of every joint
@@ -2685,8 +2688,8 @@ def main():
         if fg["act"] is not None:
             u_now = (fg["act"] - P_open[fg["j"]]) / span[fg["j"]]
             lag = abs(fg["u"] - u_now) * abs(span[fg["j"]])
-            if lag > 4.0:
-                v_want *= max(0.15, 1.0 - (lag - 4.0) / 8.0)
+            if lag > lag_slow:
+                v_want *= max(0.15, 1.0 - (lag - lag_slow) / 8.0)
         dt_ = TICK
         v = fg.get(key, 0.0)
         v += float(np.clip(v_want - v, -accel * dt_, accel * dt_))
@@ -3922,7 +3925,7 @@ def main():
                                      f"nothing: the object touches the finger OFF the gel pad")
                             # never command more than 3 deg ahead of the actual position in the closing direction
                             if fg["contact"] or fg.get("pre") or fg["u"] >= fg.get("u_pg", 0.0):
-                                fg["u"] = min(fg["u"], u_now + 3.0 * rate)       # near the object: <= 3 deg ahead
+                                fg["u"] = min(fg["u"], u_now + ahead * rate)     # near the object: <= --ahead deg ahead
                             else:
                                 fg["u"] = min(fg["u"], u_now + 12.0 * rate)      # free space: smooth_v slows first
                     if st["mode"] == "GRASP":
