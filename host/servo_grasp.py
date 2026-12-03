@@ -75,9 +75,9 @@ Options:
                      --search-step=1 deg steps (--search-speed=2 deg/s, --search-settle=0.6 s) up to
                      --base-max; more fingers touching -> kept at once; otherwise the position where
                      the sensors saw the most depth (getting closer) is kept if it clearly helped.
-  --kp=12 --ki=2 --kd=0.3
+  --kp=20 --ki=3 --kd=0.3
                      PID per finger on ITS depth: closing speed [deg/s] = kp*e + ki*int(e) - kd*d(depth)/dt,
-                     e = depth_ref - depth [mm]; output limited to --vmax (default 3 deg/s), anti-windup,
+                     e = depth_ref - depth [mm]; output limited to --vmax (default 6 deg/s), anti-windup,
                      depth = median of the last 3 frames
   (default) COORDINATED grip once >= 2 fingers touch: the PID acts on the MEAN depth of the
                      touching fingers (same speed for all), plus a zero-sum balance term
@@ -93,7 +93,7 @@ Options:
   CENTRE (default; --no-centre = off): ADAPTIVE - works with the fingers that touch (>= 2), and its
                      gain adapts x0.5..x3 to how far the object really moves per commanded degree.
                      Once the fingers touch, a zero-sum PID on the finger ANGLES
-                     (--centre-kp=0.4 --centre-ki=0.08 --centre-kd=0.05, <= --centre-vmax=1.5 deg/s) moves the
+                     (--centre-kp=0.8 --centre-ki=0.15 --centre-kd=0.05, <= --centre-vmax=3 deg/s) moves the
                      object to the middle of the hand until ID1-3 have (almost) the same degree: starts at a
                      spread > 3x --centre-dead=1 deg, stops < 1.5x. A finger never closes deeper than
                      --depth-max or opens when about to lose contact; if the object does not move (fixed /
@@ -105,7 +105,7 @@ Options:
                        1 even: the finger that presses most opens a little (<= --refine-open=5 deg, one finger at
                          a time, the others hold) until the depths agree within --refine-tol=0.03 mm; if a holder
                          slips or loses contact the step is undone and that finger keeps its pose
-                       2 ramp: all fingers together up to the full reference at --refine-ramp=0.05 mm/s
+                       2 ramp: all fingers together up to the full reference at --refine-ramp=0.12 mm/s
                      ID4-6 centre the contact on the pads the whole time. Terminal: [REFINE] lines
   LOAD-LIMITED FINGER (on by default, --no-loadlimit = off): a finger whose servo load stays >= --loadlimit=0.8 x
                      --grip-load for --loadlimit-wait=1 s while its gel stays shallow touches the object OFF its
@@ -179,7 +179,7 @@ Options:
                        grip (common mode): the mean-depth PID, same speed for all touching fingers,
                          tapered to 0 as the highest load goes from --load-ff=0.75 x --grip-load to it
                        position (differential mode): ONE zero-sum PID (--md-kp=0.6 --md-ki=0.1
-                         --md-kd=0.05, <= --md-vmax=1.5 deg/s, --md-dead=0.5) on the blended error
+                         --md-kd=0.05, <= --md-vmax=3 deg/s, --md-dead=0.5) on the blended error
                          (mean angle - own) + --md-wd=10 deg/mm x (mean depth - own)
                          + --md-wl=20 deg/Nm x (mean - own) of the load ABOVE --load-ff x --grip-load (a finger
                          near the guard gives way to the others); the angle weight fades to 0.2 when
@@ -254,7 +254,7 @@ Options:
                      guard / push cycle. In HOLD a finger that hit the guard is held where it is.
   SENSING HOLD (default; --hold-frozen = old frozen HOLD): HOLD stops the SEARCH (angles, base, centring)
                      but keeps SENSING: the tactile grip may tighten the held fingers (shear / slip / edge
-                     contact, <= --hold-speed=2 deg/s, load guard on) and relax them back to the held pose;
+                     contact, <= --hold-speed=4 deg/s, load guard on) and relax them back to the held pose;
                      a held finger without contact for --hold-lost=0.5 s -> GRASP again (it closes again,
                      the others keep the grip). Edge contact adds --tg-edge-grip=10 % grip; all fingers on the
                      same pad edge -> a hint to place the object / hand differently.
@@ -289,7 +289,7 @@ Options:
                      phase / mode / message changes are printed immediately
   --load-stop=NM     HARD safety: any |load| > this for 0.15 s -> all fingers open --release-deg=5 and
                      sending stops (default 1.2 Nm, 0 = off)
-  --grip-load=NM     a finger above this load never closes further and backs off at --backoff=2 deg/s
+  --grip-load=NM     a finger above this load never closes further and backs off at --backoff=4 deg/s
                      (default 0.8 Nm; normal sponge grasps were 0.2-0.6 Nm). Works without the sensors.
   --no-tactile       contact from each finger's servo load instead of the sensors
   --contact-load=NM  load that counts as contact with --no-tactile (default 0.6)
@@ -1012,7 +1012,7 @@ def main():
 
     no_tact = "--no-tactile" in args
     together = "--together" in args
-    speed, squeeze = opt(args, "speed", 8.0), opt(args, "squeeze", 3.0)
+    speed, squeeze = opt(args, "speed", 8.0), opt(args, "squeeze", 5.0)
     contact_load = opt(args, "contact-load", 0.6)
     c_depth = opt(args, "contact-depth", 0.10)          # mm above the tare value
     c_area = opt(args, "contact-area", 0.02)            # fraction of the image above the tare value
@@ -1034,8 +1034,8 @@ def main():
     pre_depth = opt(args, "pre-depth", 0.03)            # mm: the gel starts to feel the object ...
     pre_speed = opt(args, "pre-speed", 2.0)             # ... -> that finger closes at this speed (deg/s)
     min_fps = opt(args, "min-fps", 10.0)
-    kp, ki, kd = opt(args, "kp", 12.0), opt(args, "ki", 2.0), opt(args, "kd", 0.3)
-    v_max = opt(args, "vmax", 3.0)                       # deg/s, PID output limit
+    kp, ki, kd = opt(args, "kp", 20.0), opt(args, "ki", 3.0), opt(args, "kd", 0.3)
+    v_max = opt(args, "vmax", 6.0)                       # deg/s, PID output limit
     dead = opt(args, "deadband", 0.02)                   # mm: grip error below this -> no grip motion
     dead_bal = opt(args, "deadband-bal", 0.008)          # mm: finger-to-finger difference below this -> balanced
     kbi = opt(args, "kbal-i", 4.0)                       # deg/s per (mm*s): slow integral that removes what is left
@@ -1072,12 +1072,12 @@ def main():
     rf_secure = opt(args, "refine-secure", 0.6)
     rf_open = opt(args, "refine-open", 5.0)
     rf_tol = opt(args, "refine-tol", 0.03)
-    rf_ramp = opt(args, "refine-ramp", 0.05)
-    ctr_kp = opt(args, "centre-kp", 0.4)                 # deg/s per deg of angle difference
-    ctr_ki = opt(args, "centre-ki", 0.08)                # deg/s per deg*s
+    rf_ramp = opt(args, "refine-ramp", 0.12)
+    ctr_kp = opt(args, "centre-kp", 0.8)                 # deg/s per deg of angle difference
+    ctr_ki = opt(args, "centre-ki", 0.15)                # deg/s per deg*s
     ctr_kd = opt(args, "centre-kd", 0.05)                # s
     ctr_dead = opt(args, "centre-dead", 1.0)             # deg: angles closer than this to the mean -> centred
-    ctr_vmax = opt(args, "centre-vmax", 1.5)             # deg/s: centring speed per finger
+    ctr_vmax = opt(args, "centre-vmax", 3.0)             # deg/s: centring speed per finger
     # MODAL CONTROL (--ctrl=modal): the squeeze is split into two modes that never fight -
     #   grip (common mode): the mean-depth PID above, the SAME speed for every touching finger,
     #       slowed down as the highest finger load approaches --grip-load (load feed-forward)
@@ -1087,10 +1087,10 @@ def main():
     #   saturation scales the differential part only, so the common grip is never distorted
     ctrl_mode = opt(args, "ctrl", "pid", str)
     modal = ctrl_mode == "modal"
-    md_kp = opt(args, "md-kp", 0.6)                      # deg/s per deg-equivalent of error
-    md_ki = opt(args, "md-ki", 0.1)
+    md_kp = opt(args, "md-kp", 1.0)                      # deg/s per deg-equivalent of error
+    md_ki = opt(args, "md-ki", 0.18)
     md_kd = opt(args, "md-kd", 0.05)
-    md_vmax = opt(args, "md-vmax", 1.5)                  # deg/s: differential speed per finger
+    md_vmax = opt(args, "md-vmax", 3.0)                  # deg/s: differential speed per finger
     md_dead = opt(args, "md-dead", 0.5)                  # deg-eq: smaller error -> centred
     md_wd = opt(args, "md-wd", 10.0)                     # deg per mm of depth difference
     md_wl = opt(args, "md-wl", 20.0)                     # deg per Nm of load ABOVE --load-ff x --grip-load
@@ -1098,7 +1098,7 @@ def main():
     excursion = opt(args, "excursion", 10.0)             # deg: PID may move a finger this far from where it touched
                                                          # (the force is limited by --grip-load / --load-stop)
     grip_load = opt(args, "grip-load", 0.8)              # Nm: a finger above this never closes further, it backs off
-    backoff = opt(args, "backoff", 2.0)                  # deg/s: back-off speed of a finger above --grip-load
+    backoff = opt(args, "backoff", 4.0)                  # deg/s: back-off speed of a finger above --grip-load
     release_deg = opt(args, "release-deg", 5.0)          # deg: all fingers open this much on a hard load stop
     # BASE (the joints that are not fingers, e.g. ID4-6) realigns the hand so the fingers press evenly
     use_base = "--no-base" not in args
@@ -1188,7 +1188,7 @@ def main():
     tg_slip = opt(args, "tg-slip", 0.25)                 # grip + 25 % while a finger slips
     tg_max = opt(args, "tg-max", 1.6)                    # x the base ref at most (load guard still on top)
     tg_up = opt(args, "tg-up", 0.4)                      # mm/s grip up (fast: slip is fast)
-    tg_down = opt(args, "tg-down", 0.03)                 # mm/s grip down (slow)
+    tg_down = opt(args, "tg-down", 0.06)                 # mm/s grip down (slow)
     tg_edge = opt(args, "tg-edge", 0.6)                  # |contact centre| (-1..1) = near the pad edge
     # LOAD GRIP (default; --no-load-grip = old behaviour): the squeeze follows the WEIGHT / load on the object
     #   - feed-forward: shear beyond the settled grasp -> more grip at once (as before), but the shear
@@ -1265,7 +1265,7 @@ def main():
     # re-grasp use the same pairing; --base-coupled = old MIMO (every base joint on every finger)
     base_coupled = "--base-coupled" in args
     hold_sense = "--hold-frozen" not in args             # HOLD keeps sensing (tactile grip, slip, contact)
-    hold_v = opt(args, "hold-speed", 2.0)                # deg/s a holding finger may tighten
+    hold_v = opt(args, "hold-speed", 4.0)                # deg/s a holding finger may tighten
     hold_lost = opt(args, "hold-lost", 0.5)              # s without contact on a held finger -> grasp again
     steady_on = "--no-stop" not in args
     stop_spread = opt(args, "stop-spread", 3.0)          # deg: ID1-3 this close to each other ...
