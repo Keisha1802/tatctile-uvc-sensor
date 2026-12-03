@@ -2931,7 +2931,7 @@ def main():
     # ---- DIGITAL TWIN (twin_view.py): one state dict per loop -> drawn in the GUI and sent as JSON ----
     twin_mode = opt(args, "twin", "side", str)           # side (next to the panel) | window (own window) | off
     twin_layout = [float(x) for x in opt(args, "twin-layout", "90,210,330", str).split(",")]
-    twin_sign = [float(x) for x in opt(args, "twin-rot-sign", "1,1,1", str).split(",")]
+    twin_sign = [float(x) for x in opt(args, "twin-rot-sign", "-1,-1,-1", str).split(",")]
     # rotation 0 in the twin = the CIRCULAR grip's open pose (pads facing the hand axis, as in the CAD file),
     # whatever grip type is active (log 3 Dec: the raw -55..-70 deg turned every pad sideways)
     try:
