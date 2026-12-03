@@ -138,8 +138,9 @@ Options:
                      servo crank -> driver -> rocker -> adaptive / proximal link + parallel link (parallelogram: the
                      fingertip only TRANSLATES, pad always vertical facing the axis, rising while it closes), the
                      rotation joint about its bearing at 35 mm, the 25 x 32 mm gel. --cad-servo=ID1,ID2,ID3 = servo
-                     readings when the fingers stand as in the CAD file (default: the circular grip's OPEN pose;
-                     check: in that pose each pad is 71 mm from the hand axis). --no-cad = the old schematic hand.
+                     readings when the fingers stand as in the CAD file (servo -> crank 1:1). Default: from the
+                     taught MAX CLOSED limit = the 3 pads touching (crank +49 deg from the CAD pose); without a
+                     limit the OPEN pose. --no-cad = the old schematic hand.
                      twin_viewer.py shows / records / replays it anywhere, also from a grasp CSV log.
                      --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=-1,-1,-1 --twin-rot-scale=1,1,1 (hand deg per servo deg)
   --mounted          the object is FIXED (wall / table mount): touching fingers wait at a light touch
@@ -3450,8 +3451,17 @@ def main():
     if use_cad:
         HM = HandModel()
         cs_ = str(opt(args, "cad-servo", "", str))
-        for g in fingers:                                # servo reading in the CAD pose: default = OPEN pose
-            HM.cad_servo[g["id"]] = SG.ref.get(g["id"], (0.0, 0.0))[0]
+        # servo reading in the CAD pose. The servo drives the crank 1:1; the reference comes from the taught MAX
+        # CLOSED limit = the three pads touching each other (pad faces 7.2 mm from the axis = crank +49 deg
+        # from the CAD pose). Without a limit: the OPEN pose = the CAD pose.
+        lim_ = {}
+        try:
+            lim_ = {i_ + 1: float(v_) for i_, v_ in enumerate((json.load(open(base_json)).get("limit") or [])[:N // 2])}
+        except (OSError, ValueError, TypeError):
+            pass
+        for g in fingers:
+            HM.cad_servo[g["id"]] = (lim_[g["id"]] + HM.crank_meet() if g["id"] in lim_
+                                     else SG.ref.get(g["id"], (0.0, 0.0))[0])
         if cs_:
             for i_, v_ in enumerate(cs_.split(",")):
                 HM.cad_servo[i_ + 1] = float(v_)

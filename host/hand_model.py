@@ -93,6 +93,20 @@ class HandModel:
         self.cad_servo = {}                                  # finger id -> servo reading at the CAD pose
         self.cache = {}
 
+    @staticmethod
+    def crank_meet(n_fingers=3):
+        """crank angle (from the CAD pose) at which n pads, evenly around the axis, touch each other"""
+        r_meet = (PAD_W / 2.0) / math.tan(math.pi / n_fingers)
+        lo, hi = 0.0, 60.0
+        for _ in range(30):
+            mid = 0.5 * (lo + hi)
+            f = finger2d(mid)
+            if f is None or (PAD_Y + f["shift"][0]) < r_meet:
+                hi = mid
+            else:
+                lo = mid
+        return lo
+
     def dcrank(self, fid, servo_deg):
         return float(self.cad_servo.get(fid, 0.0)) - float(servo_deg)
 
