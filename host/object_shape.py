@@ -462,6 +462,15 @@ class ObjectShape:
             e["conf"] = (1 - a) * e["conf"] + a * conf
             e["n"] += 1
         self.est["edges_only"] = bool(pads and not locs)
+        # centre + axis smoothed like the radius (a drawn object that does not jump every frame)
+        e0 = self.est
+        if cen is not None and e0.get("centre") is not None and e0.get("n", 1) > 1:
+            cen = (1 - a) * np.array(e0["centre"]) + a * np.asarray(cen)
+        if A is not None and e0.get("axis") is not None and e0.get("n", 1) > 1:
+            A0 = np.array(e0["axis"])
+            A = np.asarray(A) * (1.0 if A0 @ A >= 0 else -1.0)
+            A = (1 - a) * A0 + a * A
+            A = A / max(1e-9, float(np.linalg.norm(A)))
         self.est.update(centre=None if cen is None else [float(v) for v in cen],
                         axis=None if A is None else [float(v) for v in A], rms=rms, r_prop=R_p, r_gel=R_g,
                         length=length, pads=len(pads), kinds=[L["kind"] for L in locs],

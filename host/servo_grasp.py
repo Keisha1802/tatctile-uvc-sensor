@@ -113,7 +113,8 @@ Options:
                      the grip, and it does not block HOLD. GUI / twin: OFF-PAD or LOAD-LIMIT on that finger
   DIGITAL TWIN (twin_view.py): --twin=side (default: next to the panel) | window | off. On top a 3-D view of the
                      hand with every gel's measured depth map ON its pad (keys [ ] rotate, - = tilt, v = 3-D hand
-                     -> POINT CLOUD (all gels as 3-D surface points + the fitted object) -> 2-D;
+                     -> POINT CLOUD (all gels as 3-D surface points + the fitted object) -> 2-D; b = fitted object
+                     on / off (it is drawn only in HOLD or when confident, smoothed);
                      --twin-yaw=-62 --twin-pitch=22 --twin-top=3d|cloud|2d); per finger its depth map and the gel in 3-D.
                      The gel maps come from the sensor (tactile_ros --udp-grid=24, on by default; an older sensor
                      version -> a bump estimated from contact centre / area / depth, marked 'est.').
@@ -4309,9 +4310,12 @@ def main():
                      + (f", fit error +-{float(np.abs(res).max()):.0f} g over {len(P_)} points" if len(P_) >= 2
                         else " (add points with other weights for a better fit)")
                      + f" -> saved {os.path.basename(WCAL)}")
-        elif k in (ord("["), ord("]"), ord("-"), ord("="), ord("v")):
+        elif k in (ord("["), ord("]"), ord("-"), ord("="), ord("v"), ord("b")):
             TV = st["twin_view"]                                   # rotate / switch the 3-D twin view
-            if k == ord("v"):
+            if k == ord("b"):                                    # the fitted object in the twin: on / off
+                TV["obj"] = not TV.get("obj", True)
+                note(f"[TWIN] fitted object {'shown' if TV['obj'] else 'hidden'} (key b)")
+            elif k == ord("v"):
                 TV["top"] = {"3d": "cloud", "cloud": "2d"}.get(TV.get("top", "3d"), "3d")   # hand -> cloud -> 2-D
             elif k in (ord("["), ord("]")):
                 TV["yaw"] = (TV["yaw"] + (-15.0 if k == ord("[") else 15.0) + 180.0) % 360.0 - 180.0

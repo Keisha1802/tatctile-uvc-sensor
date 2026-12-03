@@ -399,7 +399,7 @@ def _wire(cam, items, oc, r_, kind, Ax, Lh, col):
                 items.append((float(d[i]), 1, (q[i], q[i + 1]), col, 1))
 
 
-def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0, 0.0), cloud=False):
+def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0, 0.0), cloud=False, obj=True):
     """3-D view of the hand: palm, fingers (flexion + rotation), every gel pad with its measured depth
     map on it, shear arrows, slip rings, the object estimated from the touching pads, the wrist torsion
     as an arc around the palm. Pads facing away from the viewer show their back."""
@@ -509,7 +509,9 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
         A = np.array(Ti["axis"], float)
     SH = S.get("shape") or {}
     ut = (S.get("geom") or {}).get("u")
-    if SH.get("valid") and SH.get("centre") is not None and ut and SH.get("r_mm"):
+    # the fitted object in the middle only when asked (key b) and settled (HOLD, or confident) - no flicker
+    show_obj = obj and (S.get("mode") == "HOLD" or float(SH.get("conf") or 0.0) >= 0.6)
+    if SH.get("valid") and SH.get("centre") is not None and ut and SH.get("r_mm") and show_obj:
         # the OBJECT AS RECOGNISED (object_shape.py): its shape and size from the finger angles + the gels
         oc = np.array(SH["centre"], float) * ut + np.array([0.0, 0.0, 0.12])
         r_ = float(SH["r_mm"]) * ut
@@ -852,7 +854,8 @@ def render(S, w=640, h=700, view=None):
         draw_top(img, S, 8, 32, w - 16, top_h)
     elif view.get("top") == "cloud":                    # the hand + the point cloud + the fitted object
         draw_hand3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),
-                    1.6 * view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)), cloud=True)
+                    1.6 * view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)), cloud=True,
+                    obj=view.get("obj", True))
         SH_ = S.get("shape") or {}
         pts_ = SH_.get("cloud") or []
         ids_ = [int(q[3]) for q in pts_]
@@ -867,7 +870,7 @@ def render(S, w=640, h=700, view=None):
                  18, 32 + 82, DIM, 0.38)
     else:
         draw_hand3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),
-                    view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)))
+                    view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)), obj=view.get("obj", True))
         if view.get("zoom", 1.0) != 1.0 or view.get("pan_x") or view.get("pan_y"):
             _put(img, f"zoom {view.get('zoom', 1.0):.1f}x  (double-click = reset)", 16, 32 + 34, DIM, 0.38)
     view["_box"] = (8, 32, w - 16, top_h)                             # where the 3-D hand is (for the mouse)
