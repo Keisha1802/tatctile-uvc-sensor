@@ -638,7 +638,9 @@ class ObjectShape:
         # combine with the gel radius (small objects)
         key = "line" if shape == "cylinder" else "point" if shape == "sphere" else None
         R_g = float(np.median(r_loc[key])) if key and r_loc[key] else None
-        if shape in ("cylinder", "sphere") and R_g is not None and R_g < 2.5 and (R_p is None or R_p < 6):
+        # EDGE / CORNER (a pen tip, a box edge) only when the FINGERS say the object is thin too (R_p < 6 mm);
+        # without a finger radius the gel radius alone is not enough (4 Dec 03:34: a ball shown as EDGE)
+        if shape in ("cylinder", "sphere") and R_g is not None and R_g < 2.5 and R_p is not None and R_p < 6:
             shape = "edge"
         Rs_, ws_ = [], []
         if R_p is not None and R_p < 1.0:                # a degenerate fit (pads at their reach limit, ...)
@@ -694,6 +696,8 @@ class ObjectShape:
             for k_, v_ in lc.items():
                 ll[k_] += 0.3 * max(v_ - m_, -12.0)
             ll["unknown"] += 0.3 * -2.0                  # a clear imprint makes 'can't tell' less likely
+            if Pc["wid"] >= 4.0 and Pc["len"] >= 4.0:   # a real 2-D imprint is not an edge / corner line
+                ll["edge"] += 0.3 * -4.0
             cm_n += 1
             cm_txt.append(f"ID{p['id']} {Pc['len']:.0f}x{Pc['wid']:.0f}mm"
                           + (f" k{Pc['rho']:.2f}" if Pc.get("rho") is not None else "") + f" flat{Pc['flat']:.2f}")
