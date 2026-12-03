@@ -454,10 +454,20 @@ class ObjectShape:
             # model choice: the cloud's residuals, nudged by the patch-shape votes
             sc_, sR, sres = cloud_fit["sphere"]
             cc_, cR, cA, cres = cloud_fit["cylinder"]
-            s_sph = (sres + 0.15) / (1.0 + 0.5 * votes["point"])
-            s_cyl = (cres + 0.15) / (1.0 + 0.5 * votes["line"]) * (0.7 if cloud_fit["flat"] < 0.08 else 1.0)
-            shape = "cylinder" if s_cyl <= s_sph else "sphere"
-            self._llr = float(np.clip(math.log(max(1e-6, s_sph) / max(1e-6, s_cyl)), -2.0, 2.0))
+            # WHOLE contact patches decide first (line = cylinder, round = sphere: the gel sees that directly);
+            # the cloud residuals only decide when no pad shows a whole patch (log 4 Dec: the residuals alone
+            # called every pen a sphere)
+            s_sph = sres + 0.15
+            s_cyl = (cres + 0.15) * (0.7 if cloud_fit["flat"] < 0.08 else 1.0)
+            if votes["line"] > votes["point"]:
+                shape = "cylinder"
+                self._llr = 1.0 + min(1.0, votes["line"] - votes["point"])
+            elif votes["point"] > votes["line"]:
+                shape = "sphere"
+                self._llr = -(1.0 + min(1.0, votes["point"] - votes["line"]))
+            else:
+                shape = "cylinder" if s_cyl <= s_sph else "sphere"
+                self._llr = 0.5 * float(np.clip(math.log(max(1e-6, s_sph) / max(1e-6, s_cyl)), -2.0, 2.0))
             cen, R_p, rms = (cc_, cR, cres) if shape == "cylinder" else (sc_, sR, sres)
             if shape == "cylinder":
                 A = cA
