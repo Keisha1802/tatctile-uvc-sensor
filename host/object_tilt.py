@@ -193,7 +193,17 @@ class ObjectTilt:
             p = self.pads.get(i)
             if not p or not p.get("on") or (th_in is not None and i not in th_in):
                 continue
-            _, pc, av, au, pn, _, _ = tv.pad_corners(f, lay[k % len(lay)], 24, 24, S.get("pad_map") or "")
+            if f.get("cad"):                               # the REAL pad pose (DG6 linkage, hand_model.py)
+                pc, pn, au, av = (np.asarray(x_, float) for x_ in f["cad"]["pad"])
+                pm_ = S.get("pad_map") or ""
+                if "swap" in pm_:
+                    av, au = au, av
+                if "flipx" in pm_:
+                    au = -au
+                if "flipy" in pm_:
+                    av = -av
+            else:
+                _, pc, av, au, pn, _, _ = tv.pad_corners(f, lay[k % len(lay)], 24, 24, S.get("pad_map") or "")
             s_, o_ = mp.get(i, (1.0, 0.0))
             a = math.radians(s_ * (p["theta"] if th_in is None else th_in[i]) + o_)
             d = math.cos(a) * au + math.sin(a) * av

@@ -333,7 +333,23 @@ class ObjectShape:
             N.append(n)
         return np.array(P), np.array(N)
 
-    def update(self, now, S, grids, tilt_axis=None, keep_s=1.5):
+    def _pad_axes(self, p, pad_map=""):
+        """(along = image 'up', across = image x, n) of a pad, with the sensor-image orientation on the pad"""
+        _, fa, n_, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
+        av, au = fa, u
+        if "swap" in pad_map:
+            av, au = au, av
+        if "flipx" in pad_map:
+            au = -au
+        if "flipy" in pad_map:
+            av = -av
+        return av, au, n_
+
+    def update(self, now, S, grids, tilt_axis=None, keep_s=1.5, theta_map=None):
+        """theta_map = {finger id: (sign, offset deg)}: how each camera image lies on its pad (object_tilt's
+        learned map) - applied to the patch directions."""
+        theta_map = theta_map or {}
+        pmap = S.get("pad_map") or ""
         """S = the twin state (fingers, layout), grids = {finger id: depth map mm} of the touching pads."""
         fingers = S.get("fingers") or []
         layout = S.get("layout") or [90, 210, 330]
@@ -372,8 +388,9 @@ class ObjectShape:
             for p, n_p in zip(pads, N):
                 L = p["loc"]
                 if L and L["kind"] == "line" and not L.get("cut"):
-                    _, fa, n_, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
-                    a_ = math.radians(L["theta"])
+                    fa, u, n_ = self._pad_axes(p, pmap)
+                    s_, o_ = theta_map.get(p["id"], (1.0, 0.0))
+                    a_ = math.radians(s_ * L["theta"] + o_)
                     v = math.cos(a_) * u + math.sin(a_) * fa
                     m = np.cross(v, n_)
                     wl = min(L["elong"], 4.0) - 1.0
@@ -391,8 +408,9 @@ class ObjectShape:
                     A = A / max(1e-9, float(np.linalg.norm(A)))
             elif n_line == 1:                            # one pad: its patch direction
                 p = next(p for p in pads if p["loc"] and p["loc"]["kind"] == "line" and not p["loc"].get("cut"))
-                _, fa, n_, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
-                a_ = math.radians(p["loc"]["theta"])
+                fa, u, n_ = self._pad_axes(p, pmap)
+                s_, o_ = theta_map.get(p["id"], (1.0, 0.0))
+                a_ = math.radians(s_ * p["loc"]["theta"] + o_)
                 A = math.cos(a_) * u + math.sin(a_) * fa
         r_loc = {k_: [self.G.k_loc * L["r_mm"] for L in locs if L["kind"] == k_ and L["r_mm"] < 200]
                  for k_ in ("line", "point")}

@@ -4141,6 +4141,29 @@ def main():
                   + (f" | {others}" if others else ""), flush=True)
 
         TS = twin_state()
+        SO = st["shapeobj"]
+        if SO.G.model is not None:                           # the real linkage: every joint point for the twin
+            u_tw = 1.0 / 60.0
+            TS["geom"] = dict(model=True, u=u_tw, z0=-PALM_Z * u_tw, pad_w=SO.G.pad_w, pad_h=SO.G.pad_h)
+            lay_ = TS.get("layout") or [90, 210, 330]
+            for k_, f_ in enumerate(TS["fingers"]):
+                if f_.get("flex_deg") is None:
+                    continue
+                F_ = SO.G.model.finger(f_["id"], f_["flex_deg"], lay_[k_ % len(lay_)], f_.get("rot_deg") or 0.0)
+                r1 = lambda a_: [round(float(x_), 1) for x_ in a_]
+                f_["cad"] = dict(pts={kk: r1(vv) for kk, vv in F_["pts"].items()},
+                                 pad=[r1(F_["pad"][0]), [round(float(x_), 3) for x_ in F_["pad"][1]],
+                                      [round(float(x_), 3) for x_ in F_["pad"][2]],
+                                      [round(float(x_), 3) for x_ in F_["pad"][3]]],
+                                 tip=[r1(c_) for c_ in F_["tip"]], base=[r1(c_) for c_ in F_["base"]],
+                                 dcrank=float(F_["dcrank"]))
+        else:
+            u_tw = 0.82 / SO.G.palm_r                        # twin units per mm (finger base radius = 0.82)
+            TS["geom"] = dict(palm_r=SO.G.palm_r, finger_l=SO.G.finger_l, u=u_tw)
+            for f_ in TS["fingers"]:                         # the twin uses the same kinematics as the estimate
+                if f_.get("flex_deg") is not None:
+                    f_["phi_deg"] = round(SO.G.phi(f_["id"], f_["flex_deg"]), 2)
+                    f_["len"] = round(SO.G.finger_l * u_tw + 0.187, 4)
         # OBJECT TILT (object_tilt.py): long axis of every touching pad's contact patch vs. its zero
         TO = st["tiltobj"]
         grids_ = {}
@@ -4166,29 +4189,10 @@ def main():
             if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 1.0 and not g.get("offpad"):
                 gall_[g["id"]] = twin_view.decode_grid(gl_[0])
         ti_ = st["tiltinfo"]
-        TS["shape"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") else None)
-        if SO.G.model is not None:                           # the real linkage: every joint point for the twin
-            u_tw = 1.0 / 60.0
-            TS["geom"] = dict(model=True, u=u_tw, z0=-PALM_Z * u_tw, pad_w=SO.G.pad_w, pad_h=SO.G.pad_h)
-            lay_ = TS.get("layout") or [90, 210, 330]
-            for k_, f_ in enumerate(TS["fingers"]):
-                if f_.get("flex_deg") is None:
-                    continue
-                F_ = SO.G.model.finger(f_["id"], f_["flex_deg"], lay_[k_ % len(lay_)], f_.get("rot_deg") or 0.0)
-                r1 = lambda a_: [round(float(x_), 1) for x_ in a_]
-                f_["cad"] = dict(pts={kk: r1(vv) for kk, vv in F_["pts"].items()},
-                                 pad=[r1(F_["pad"][0]), [round(float(x_), 3) for x_ in F_["pad"][1]],
-                                      [round(float(x_), 3) for x_ in F_["pad"][2]],
-                                      [round(float(x_), 3) for x_ in F_["pad"][3]]],
-                                 tip=[r1(c_) for c_ in F_["tip"]], base=[r1(c_) for c_ in F_["base"]],
-                                 dcrank=float(F_["dcrank"]))
-        else:
-            u_tw = 0.82 / SO.G.palm_r                        # twin units per mm (finger base radius = 0.82)
-            TS["geom"] = dict(palm_r=SO.G.palm_r, finger_l=SO.G.finger_l, u=u_tw)
-            for f_ in TS["fingers"]:                         # the twin uses the same kinematics as the estimate
-                if f_.get("flex_deg") is not None:
-                    f_["phi_deg"] = round(SO.G.phi(f_["id"], f_["flex_deg"]), 2)
-                    f_["len"] = round(SO.G.finger_l * u_tw + 0.187, 4)
+        # the CAD pads are fed to the tilt fusion too (it reads f["cad"]); the shape uses its own patch axes
+        # + the camera-on-pad map the tilt learned
+        TS["shape"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") and SO.G.model is None else None,
+                                theta_map=st["tiltobj"].map)
         ann_ = SO.announce(st["mode"])
         if ann_:
             note(ann_)
