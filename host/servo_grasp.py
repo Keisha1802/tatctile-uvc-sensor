@@ -134,6 +134,12 @@ Options:
                      --hand-mm=PALM_R,FINGER_L (default 40,40: palm centre -> flexion axis, flexion axis -> pad
                      centre)  --pad-mm=W,H (gel 20,15). CALIBRATE: --known-mm=D, grasp a cylinder of diameter D,
                      key y in HOLD (repeat with a 2nd diameter) -> host/object_shape_calib.json.
+  REAL HAND (hand_model.py, from DG6_V6.step): the twin and the shape estimate use the real finger linkage -
+                     servo crank -> driver -> rocker -> adaptive / proximal link + parallel link (parallelogram: the
+                     fingertip only TRANSLATES, pad always vertical facing the axis, rising while it closes), the
+                     rotation joint about its bearing at 35 mm, the 25 x 32 mm gel. --cad-servo=ID1,ID2,ID3 = servo
+                     readings when the fingers stand as in the CAD file (default: the circular grip's OPEN pose;
+                     check: in that pose each pad is 71 mm from the hand axis). --no-cad = the old schematic hand.
                      twin_viewer.py shows / records / replays it anywhere, also from a grasp CSV log.
                      --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=1,1,1
   --mounted          the object is FIXED (wall / table mount): touching fingers wait at a light touch
@@ -334,6 +340,7 @@ import twin_view
 from load_estimator import LoadEstimator, LoadGrip
 from object_tilt import ObjectTilt
 from object_shape import ObjectShape, Geom as ShapeGeom
+from hand_model import HandModel, PALM_Z, PAD_W as CAD_PAD_W, PAD_H as CAD_PAD_H
 
 N = fw.N
 LIM = np.array([l - 2 for l in fw.LIMIT_DEG], float)
@@ -3418,7 +3425,9 @@ def main():
     st["tiltobj"] = ObjectTilt(log=note)
     # OBJECT SHAPE + SIZE from touch (object_shape.py): finger kinematics + the three gel maps
     hm_ = [float(v) for v in str(opt(args, "hand-mm", "40,40", str)).split(",")]
-    pm_ = [float(v) for v in str(opt(args, "pad-mm", "20,15", str)).split(",")]
+    use_cad = "--no-cad" not in args                    # the real DG6 linkage from the STEP file (hand_model.py)
+    pm_ = [float(v) for v in str(opt(args, "pad-mm", f"{CAD_PAD_W:g},{CAD_PAD_H:g}" if use_cad else "20,15",
+                                     str)).split(",")]
     SG = ShapeGeom(palm_r=hm_[0], finger_l=hm_[1], pad_w=pm_[0], pad_h=pm_[1])
     try:                                                 # flexion reference: the circular grip's open / closed
         bp_ = json.load(open(base_json))
@@ -3426,6 +3435,18 @@ def main():
             SG.ref[g["id"]] = (float(bp_["open"][g["j"]]), float(bp_["closed"][g["j"]]))
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         pass
+    if use_cad:
+        HM = HandModel()
+        cs_ = str(opt(args, "cad-servo", "", str))
+        for g in fingers:                                # servo reading in the CAD pose: default = OPEN pose
+            HM.cad_servo[g["id"]] = SG.ref.get(g["id"], (0.0, 0.0))[0]
+        if cs_:
+            for i_, v_ in enumerate(cs_.split(",")):
+                HM.cad_servo[i_ + 1] = float(v_)
+        SG.model = HM
+        note("[CAD] DG6 linkage model: servo reading in the CAD pose (pad 71 mm from the axis) "
+             + "  ".join(f"ID{k_} {v_:+.1f}" for k_, v_ in sorted(HM.cad_servo.items()))
+             + "  (--cad-servo=ID1,ID2,ID3 to correct)")
     st["shapeobj"] = ObjectShape(SG, log=note)
     known_mm = opt(args, "known-mm", 0.0)
     tmap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "tilt_map.json")
@@ -4137,12 +4158,27 @@ def main():
                 gall_[g["id"]] = twin_view.decode_grid(gl_[0])
         ti_ = st["tiltinfo"]
         TS["shape"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") else None)
-        u_tw = 0.82 / SO.G.palm_r                            # twin units per mm (finger base radius = 0.82)
-        TS["geom"] = dict(palm_r=SO.G.palm_r, finger_l=SO.G.finger_l, u=u_tw)
-        for f_ in TS["fingers"]:                             # the twin uses the same kinematics as the estimate
-            if f_.get("flex_deg") is not None:
-                f_["phi_deg"] = round(SO.G.phi(f_["id"], f_["flex_deg"]), 2)
-                f_["len"] = round(SO.G.finger_l * u_tw + 0.187, 4)
+        if SO.G.model is not None:                           # the real linkage: every joint point for the twin
+            u_tw = 1.0 / 60.0
+            TS["geom"] = dict(model=True, u=u_tw, z0=-PALM_Z * u_tw, pad_w=SO.G.pad_w, pad_h=SO.G.pad_h)
+            lay_ = TS.get("layout") or [90, 210, 330]
+            for k_, f_ in enumerate(TS["fingers"]):
+                if f_.get("flex_deg") is None:
+                    continue
+                F_ = SO.G.model.finger(f_["id"], f_["flex_deg"], lay_[k_ % len(lay_)], f_.get("rot_deg") or 0.0)
+                r1 = lambda a_: [round(float(x_), 1) for x_ in a_]
+                f_["cad"] = dict(pts={kk: r1(vv) for kk, vv in F_["pts"].items()},
+                                 pad=[r1(F_["pad"][0]), [round(float(x_), 3) for x_ in F_["pad"][1]],
+                                      [round(float(x_), 3) for x_ in F_["pad"][2]],
+                                      [round(float(x_), 3) for x_ in F_["pad"][3]]],
+                                 tip=[r1(c_) for c_ in F_["tip"]], base=[r1(c_) for c_ in F_["base"]])
+        else:
+            u_tw = 0.82 / SO.G.palm_r                        # twin units per mm (finger base radius = 0.82)
+            TS["geom"] = dict(palm_r=SO.G.palm_r, finger_l=SO.G.finger_l, u=u_tw)
+            for f_ in TS["fingers"]:                         # the twin uses the same kinematics as the estimate
+                if f_.get("flex_deg") is not None:
+                    f_["phi_deg"] = round(SO.G.phi(f_["id"], f_["flex_deg"]), 2)
+                    f_["len"] = round(SO.G.finger_l * u_tw + 0.187, 4)
         ann_ = SO.announce(st["mode"])
         if ann_:
             note(ann_)

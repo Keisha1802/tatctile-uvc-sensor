@@ -399,17 +399,57 @@ def _wire(cam, items, oc, r_, kind, Ax, Lh, col):
                 items.append((float(d[i]), 1, (q[i], q[i + 1]), col, 1))
 
 
+def _box_items(cam, items, C8, col, light=np.array([0.3, -0.5, 0.8])):
+    """a box (8 corners, index = ix*4 + iy*2 + iz) as shaded faces facing the viewer, painter items"""
+    C8 = np.asarray(C8, float)
+    ctr = C8.mean(0)
+    q, d = cam.proj(C8)
+    lt = light / np.linalg.norm(light)
+    for f4 in ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)):
+        fc = C8[list(f4)].mean(0)
+        nrm = fc - ctr
+        nrm /= max(1e-9, float(np.linalg.norm(nrm)))
+        if float(nrm @ cam.c) <= 0.0:
+            continue                                              # back face
+        sh = 0.55 + 0.45 * max(0.0, float(nrm @ lt))
+        items.append((float(d[list(f4)].mean()), 0, np.round(q[list(f4)]).astype(np.int32),
+                      tuple(int(c * sh) for c in col)))
+
+
+def _cad_finger(cam, items, cad, U, Z0, col):
+    """the real DG6 finger: base block, crank / driver / rocker / adaptive / proximal / parallel / anchor
+    links (at their real width), fingertip block. Returns (pad centre, n, across, up) in twin units."""
+    T = lambda p_: np.asarray(p_, float) * U + np.array([0.0, 0.0, Z0])
+    _box_items(cam, items, [T(c) for c in cad["base"]], (70, 66, 62))
+    P = {k: T(v) for k, v in cad["pts"].items()}
+    dark = tuple(int(0.55 * c) for c in col)
+    for a_, b_, wmm, cc in (("S", "C", 6, (150, 150, 150)), ("C", "P5", 4, (170, 170, 170)),
+                            ("B1", "P3", 4, dark), ("P3", "P1", 4, dark), ("B1", "P4", 4, (120, 120, 120)),
+                            ("P4", "P2", 6, (200, 200, 200)), ("B1", "D1", 14, col)):
+        q, d = cam.proj(np.stack([P[a_], P[b_]]))
+        items.append((float(d.mean()), 1, (q[0], q[1]), cc, max(2, int(wmm * U * cam.s))))
+    for k_ in ("B1", "D1", "P2", "P4", "S"):
+        q, d = cam.proj(P[k_])
+        items.append((float(d) + 0.01, 2, q, (225, 225, 225), (max(1.5, 2.5 * U * cam.s), 1.0)))
+    _box_items(cam, items, [T(c) for c in cad["tip"]], tuple(int(0.8 * c) for c in col))
+    pc_, n_, u_, v_ = cad["pad"]
+    return T(pc_), np.asarray(n_, float), np.asarray(u_, float), np.asarray(v_, float)
+
+
 def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0, 0.0), cloud=False, obj=True):
     """3-D view of the hand: palm, fingers (flexion + rotation), every gel pad with its measured depth
     map on it, shear arrows, slip rings, the object estimated from the touching pads, the wrist torsion
     as an arc around the palm. Pads facing away from the viewer show their back."""
     cv2.rectangle(img, (x0, y0), (x0 + w, y0 + h), PANEL, -1)
-    s3 = min(w / 3.1, h / 2.05) * float(np.clip(zoom, 0.3, 6.0))
+    GM = S.get("geom") or {}
+    CAD = bool(GM.get("model"))                                       # the real DG6 linkage (hand_model.py)
+    s3 = min(w / 3.1, h / 2.05) * float(np.clip(zoom, 0.3, 6.0)) * (0.62 if CAD else 1.0)
     cam = Cam3(yaw, pitch, s3, x0 + w / 2.0 + pan[0], y0 + 0.5 * h + pan[1])
-    SH0, ut0 = S.get("shape") or {}, (S.get("geom") or {}).get("u")
-    look = np.array([0.0, 0.0, 0.62])
+    SH0, ut0 = S.get("shape") or {}, GM.get("u")
+    zoff = float(GM.get("z0", 0.12))
+    look = np.array([0.0, 0.0, 1.45 if CAD else 0.62])
     if cloud and SH0.get("valid") and SH0.get("centre") is not None and ut0:
-        look = np.array(SH0["centre"], float) * ut0 + np.array([0.0, 0.0, 0.12])   # centred on the object
+        look = np.array(SH0["centre"], float) * ut0 + np.array([0.0, 0.0, zoff])   # centred on the object
     off = cam.proj(look)[0] - cam.proj(np.zeros(3))[0]
     cam.cx, cam.cy = cam.cx - off[0], cam.cy - off[1]                 # centre the scene on the fingertips
     sub = img[y0:y0 + h, x0:x0 + w]                                   # zoomed in: nothing drawn outside the box
@@ -445,21 +485,34 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     for k, f in enumerate(fingers):
         th = layout[k % len(layout)]
         col = FCOL[k % 3] if f.get("flex_deg") is not None else RED
-        base, tip, fa, n, u = finger_frame(f, th)
-        q, dq = cam.proj(np.stack([base - np.array([0, 0, 0.12]), base, tip]))
-        th_px = max(5, int(0.13 * cam.s))
-        items.append((float(dq[:2].mean()), 1, (q[0], q[1]), tuple(int(0.65 * c) for c in col), th_px))
-        items.append((float(dq[1:].mean()) - 0.08, 1, (q[1], q[2]), col, th_px))
-        items.append((float(dq[1]) + 0.01, 2, q[1], col, (0.075 * cam.s, 1.0)))
-        # the pad with the measured touch on it
         g, measured = touch_grid(f)
         est_any |= (not measured) and bool(f.get("contact"))
-        Q, pc, av, au, pn, hu, hv = pad_corners(f, th, g.shape[0], g.shape[1], pmap)
+        if CAD and f.get("cad"):
+            pc, pn, au, av = _cad_finger(cam, items, f["cad"], ut0, zoff, col)
+            hu, hv = 0.5 * GM.get("pad_w", 25.0) * ut0, 0.5 * GM.get("pad_h", 32.0) * ut0
+            if "swap" in pmap:
+                av, au, hv, hu = au, av, hu, hv
+            if "flipx" in pmap:
+                au = -au
+            if "flipy" in pmap:
+                av = -av
+            pc = pc + 0.004 * pn
+            Q = np.stack([pc + hv * av - hu * au, pc + hv * av + hu * au, pc - hv * av + hu * au, pc - hv * av - hu * au])
+            base = np.asarray(f["cad"]["pts"]["B1"], float) * ut0 + np.array([0.0, 0.0, zoff])
+        else:
+            base, tip, fa, n, u = finger_frame(f, th)
+            q, dq = cam.proj(np.stack([base - np.array([0, 0, 0.12]), base, tip]))
+            th_px = max(5, int(0.13 * cam.s))
+            items.append((float(dq[:2].mean()), 1, (q[0], q[1]), tuple(int(0.65 * c) for c in col), th_px))
+            items.append((float(dq[1:].mean()) - 0.08, 1, (q[1], q[2]), col, th_px))
+            items.append((float(dq[1]) + 0.01, 2, q[1], col, (0.075 * cam.s, 1.0)))
+            # the pad with the measured touch on it
+            Q, pc, av, au, pn, hu, hv = pad_corners(f, th, g.shape[0], g.shape[1], pmap)
         q2, qd = cam.proj(Q)
         facing = float(pn @ cam.c)
         # fingertip block behind the gel (a little larger), then the gel with its touch map. Seen from
         # behind the finger is drawn see-through: the map stays visible, dimmer (X-RAY)
-        blk = pc - 0.05 * pn + 1.18 * (Q - pc)
+        blk = pc - 0.05 * pn + (1.04 if CAD and f.get("cad") else 1.18) * (Q - pc)
         b2, bd = cam.proj(blk)
         tex = pad_texture(g, f, S, measured)
         lam = (0.55 + 0.45 * min(1.0, facing / 0.6)) if facing > 0.05 else 0.5
@@ -513,7 +566,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
     show_obj = obj and (S.get("mode") == "HOLD" or float(SH.get("conf") or 0.0) >= 0.6)
     if SH.get("valid") and SH.get("centre") is not None and ut and SH.get("r_mm") and show_obj:
         # the OBJECT AS RECOGNISED (object_shape.py): its shape and size from the finger angles + the gels
-        oc = np.array(SH["centre"], float) * ut + np.array([0.0, 0.0, 0.12])
+        oc = np.array(SH["centre"], float) * ut + np.array([0.0, 0.0, zoff])
         r_ = float(SH["r_mm"]) * ut
         op, od = cam.proj(oc)
         kind_ = SH.get("shape")
@@ -532,7 +585,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
                     items.append((float(d.mean()) + 0.3, 1, (q[0], q[1]), colp, 1))
             items.append((float(od) + 0.4, 2, op, (240, 240, 240), (3.0, 1.0)))
             for q_ in SH.get("cloud") or []:
-                p3 = np.array(q_[:3], float) * ut + np.array([0.0, 0.0, 0.12])
+                p3 = np.array(q_[:3], float) * ut + np.array([0.0, 0.0, zoff])
                 n3 = np.array(q_[4:7], float) if len(q_) >= 7 else np.zeros(3)
                 q, d = cam.proj(np.stack([p3, p3 + 0.06 * n3]))
                 colq = FCOL[(int(q_[3]) - 1) % 3]
@@ -563,7 +616,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
         else:
             items.append((float(od), 2, op, ocol, (max(4.0, r_ * cam.s), 0.45)))
         for q_ in ([] if cloud else SH.get("cloud") or []):                      # the gel surfaces as 3-D points (per finger colour)
-            qp, qd = cam.proj(np.array(q_[:3], float) * ut + np.array([0.0, 0.0, 0.12]))
+            qp, qd = cam.proj(np.array(q_[:3], float) * ut + np.array([0.0, 0.0, zoff]))
             items.append((float(qd) + 0.2, 2, qp, FCOL[(int(q_[3]) - 1) % 3], (max(1.5, 0.012 * cam.s), 1.0)))
         obj_txt = SH.get("text") or "object"
     elif len(centres) >= 2 or (centres and A is not None):

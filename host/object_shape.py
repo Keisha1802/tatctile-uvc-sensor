@@ -56,6 +56,7 @@ class Geom:
         self.palm_r, self.finger_l, self.pad_w, self.pad_h, self.gel = palm_r, finger_l, pad_w, pad_h, gel
         self.dphi, self.scale, self.k_loc = 0.0, 1.0, 1.0        # calibration
         self.ref = {}                                             # finger id -> (open_deg, closed_deg)
+        self.model = None                                         # hand_model.HandModel: the real linkage (CAD)
 
     def phi(self, fid, servo_deg):
         """physical flexion from vertical, deg (+ = towards the palm centre)"""
@@ -65,6 +66,11 @@ class Geom:
 
     def pad(self, fid, servo_deg, th_deg, rot_deg):
         """pad centre on the gel surface, finger axis fa, inward normal n, across u (hand frame, mm)"""
+        if self.model is not None:                                # the real DG6 linkage (STEP file)
+            cad = float(self.model.cad_servo.get(fid, 0.0))
+            s_eff = cad - ((cad - servo_deg) * self.scale + self.dphi)     # calibration: crank scale / offset
+            c, n, u, v = self.model.finger(fid, s_eff, th_deg, rot_deg)["pad"]
+            return c, v, n, u
         th = math.radians(th_deg)
         base = self.palm_r * np.array([math.cos(th), math.sin(th), 0.0])
         a = th + math.pi + math.radians(rot_deg or 0.0)
@@ -362,6 +368,7 @@ class ObjectShape:
             # each line patch says: the axis lies in the plane of (its direction on the pad, the pad normal)
             # -> A is perpendicular to m = v x n of every pad; A = the least-squares common direction
             Mm = np.zeros((3, 3))
+            vsum = np.zeros(3)
             for p, n_p in zip(pads, N):
                 L = p["loc"]
                 if L and L["kind"] == "line" and not L.get("cut"):
@@ -369,10 +376,19 @@ class ObjectShape:
                     a_ = math.radians(L["theta"])
                     v = math.cos(a_) * u + math.sin(a_) * fa
                     m = np.cross(v, n_)
-                    Mm += (min(L["elong"], 4.0) - 1.0) * np.outer(m, m)
+                    wl = min(L["elong"], 4.0) - 1.0
+                    Mm += wl * np.outer(m, m)
+                    vsum += wl * (v if vsum @ v >= 0 else -v)
             n_line = sum(1 for p in pads if p["loc"] and p["loc"]["kind"] == "line" and not p["loc"].get("cut"))
             if n_line >= 2:
-                A = np.linalg.eigh(Mm)[1][:, 0]
+                ev_, evec_ = np.linalg.eigh(Mm)
+                A = evec_[:, 0]
+                if ev_[1] < 0.15 * max(ev_[2], 1e-9) and np.linalg.norm(vsum) > 1e-9:
+                    # parallel pads (the DG6 fingertips stay parallel): every pad allows the same plane ->
+                    # the patches' own direction, inside that plane
+                    Nsp = evec_[:, :2]
+                    A = Nsp @ (Nsp.T @ vsum)
+                    A = A / max(1e-9, float(np.linalg.norm(A)))
             elif n_line == 1:                            # one pad: its patch direction
                 p = next(p for p in pads if p["loc"] and p["loc"]["kind"] == "line" and not p["loc"].get("cut"))
                 _, fa, n_, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
@@ -435,12 +451,16 @@ class ObjectShape:
         if shape in ("cylinder", "sphere") and R_g is not None and R_g < 2.5 and (R_p is None or R_p < 6):
             shape = "edge"
         Rs_, ws_ = [], []
+        if R_p is not None and R_p < 1.0:                # a degenerate fit (pads at their reach limit, ...)
+            R_p = None
         if R_p is not None and R_p > 0:
             Rs_.append(R_p)
-            ws_.append(1.0 / (3.0 + (rms or 0.0)) ** 2)
+            # the real linkage (CAD model) puts the pads within ~1-2 mm; the schematic finger only within ~3 mm
+            ws_.append(1.0 / ((1.5 if self.G.model is not None else 3.0) + (rms or 0.0)) ** 2)
         if R_g is not None and shape != "box":
             Rs_.append(R_g)
-            ws_.append(1.0 / (0.35 * R_g) ** 2)
+            # the gel map is blurred: its radius is good for a pen, poor once the contact is a few cells wide
+            ws_.append(1.0 / ((0.5 if self.G.model is not None else 0.35) * R_g) ** 2)
         R = float(np.average(Rs_, weights=ws_)) if Rs_ else None
         conf = min(1.0, 0.25 * len(pads) + 0.15 * len(locs) + (0.2 if R_p is not None and R_g is not None
                                                                 and abs(R_p - R_g) < 0.4 * max(R_p, R_g) else 0.0))
