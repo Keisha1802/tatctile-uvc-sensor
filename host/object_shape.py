@@ -471,14 +471,17 @@ class ObjectShape:
         self.last_axis = None if A is None else [float(v) for v in A]
         return self.out()
 
-    def _cloud_view(self, n_max=160):
+    def _cloud_view(self, n_max=260):
         """the accumulated gel surface points (mm, rounded), at most n_max, for the twin"""
         if not self.cloud:
             return []
         CP = np.vstack([c_[1] for c_ in self.cloud])
+        CN = np.vstack([c_[2] for c_ in self.cloud])
         ids = np.concatenate([np.full(len(c_[1]), c_[4]) for c_ in self.cloud])
         k = np.linspace(0, len(CP) - 1, min(n_max, len(CP))).astype(int)
-        return [[round(float(a), 1), round(float(b), 1), round(float(c), 1), int(i)] for (a, b, c), i in zip(CP[k], ids[k])]
+        return [[round(float(p_[0]), 1), round(float(p_[1]), 1), round(float(p_[2]), 1), int(i),
+                 round(float(n_[0]), 2), round(float(n_[1]), 2), round(float(n_[2]), 2)]
+                for p_, n_, i in zip(CP[k], CN[k], ids[k])]
 
     def out(self):
         e = self.est
@@ -493,7 +496,7 @@ class ObjectShape:
                     conf=round(e["conf"], 2), centre=e.get("centre"), axis=e.get("axis"),
                     length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
                     kinds=e.get("kinds"), phis=e.get("phis"), label=lab, cloud=e.get("cloud") or [],
-                    cloud_n=e.get("cloud_n", 0),
+                    cloud_n=e.get("cloud_n", 0), rms=None if e.get("rms") is None else round(float(e["rms"]), 2),
                     text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %"
                     + ("  [pad edges only]" if e.get("edges_only") else ""),
                     geom=dict(palm_r=self.G.palm_r, finger_l=self.G.finger_l))

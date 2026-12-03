@@ -683,6 +683,92 @@ def draw_pad(img, f, k, S, x0, y0, w, h):
     _put(img, f"{f.get('cam') or '-'} {f.get('fps') or 0.0:.0f}fps", tx, y, DIM if f.get("fresh") else RED, 0.4)
 
 
+def draw_cloud3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0, 0.0)):
+    """THE SHARED POINT CLOUD: every touching gel cell as a 3-D surface point (hand frame, mm) in its finger's
+    colour, a short line = the surface normal there, the pads' outlines, and the object fitted to all of
+    them (wireframe sphere / cylinder / box). Centred on the cloud, scaled to it."""
+    cv2.rectangle(img, (x0, y0), (x0 + w, y0 + h), PANEL, -1)
+    SH = S.get("shape") or {}
+    pts = SH.get("cloud") or []
+    _put(img, "POINT CLOUD  (all gels in one 3-D frame, mm)   v = next view", x0 + 10, y0 + 18, DIM, 0.42)
+    if not pts:
+        _put(img, "no touching pad with a gel map yet", x0 + 10, y0 + h // 2, DIM, 0.5)
+        return
+    P = np.array([q[:3] for q in pts], float)
+    ids = [int(q[3]) for q in pts]
+    Nn = np.array([q[4:7] if len(q) >= 7 else (0, 0, 0) for q in pts], float)
+    ctr = np.array(SH["centre"], float) if SH.get("centre") is not None else P.mean(0)
+    ext = max(8.0, float(np.max(np.linalg.norm(P - ctr, axis=1))) * 1.25, 1.6 * float(SH.get("r_mm") or 0.0))
+    sub = img[y0:y0 + h, x0:x0 + w]
+    cam = Cam3(yaw, pitch, min(w, h) * 0.42 / ext * float(np.clip(zoom, 0.3, 6.0)), w / 2.0 + pan[0], h / 2.0 + 10 + pan[1])
+    items = []
+    # axes triad at the centre (x red, y green, z blue), 10 mm
+    for v, col in ((np.array([10.0, 0, 0]), (80, 80, 230)), (np.array([0, 10.0, 0]), (80, 200, 80)),
+                   (np.array([0, 0, 10.0]), (230, 150, 80))):
+        q, d = cam.proj(np.stack([ctr - ctr, v]))
+        items.append((float(d.mean()) - 5, 1, (q[0], q[1]), col, 1))
+    # the fitted object, wireframe
+    r_ = float(SH.get("r_mm") or 0.0)
+    kind = SH.get("shape")
+    oc = np.zeros(3)
+    ocol = (200, 200, 200)
+    if r_ > 0 and kind in ("sphere", "unknown"):
+        t = np.linspace(0, 2 * np.pi, 40)
+        for e1, e2 in ((np.eye(3)[0], np.eye(3)[1]), (np.eye(3)[0], np.eye(3)[2]), (np.eye(3)[1], np.eye(3)[2])):
+            ring = oc + r_ * (np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2)
+            q, d = cam.proj(ring)
+            for i in range(len(t) - 1):
+                items.append((float(d[i]), 1, (q[i], q[i + 1]), ocol, 1))
+    elif r_ > 0 and kind in ("cylinder", "edge") and SH.get("axis") is not None:
+        A = np.array(SH["axis"], float)
+        A /= max(1e-9, float(np.linalg.norm(A)))
+        e1 = np.cross(A, [0, 0, 1.0] if abs(A[2]) < 0.9 else [1.0, 0, 0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(A, e1)
+        Lh = max(0.75 * ext, r_)
+        t = np.linspace(0, 2 * np.pi, 40)
+        for z_ in np.linspace(-Lh, Lh, 5):
+            ring = oc + z_ * A + r_ * (np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2)
+            q, d = cam.proj(ring)
+            for i in range(len(t) - 1):
+                items.append((float(d[i]), 1, (q[i], q[i + 1]), ocol, 1))
+        for a_ in np.linspace(0, 2 * np.pi, 8, endpoint=False):
+            off = r_ * (math.cos(a_) * e1 + math.sin(a_) * e2)
+            q, d = cam.proj(np.stack([oc - Lh * A + off, oc + Lh * A + off]))
+            items.append((float(d.mean()), 1, (q[0], q[1]), ocol, 1))
+        q, d = cam.proj(np.stack([oc - Lh * A, oc + Lh * A]))
+        items.append((float(d.mean()), 1, (q[0], q[1]), AMBER, 1))
+    elif r_ > 0 and kind == "box":
+        cub = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float) * r_
+        cq, cd = cam.proj(cub)
+        for i in range(8):
+            for j in range(i + 1, 8):
+                if int(np.sum(np.abs(cub[i] - cub[j]) > 1e-9)) == 1:
+                    items.append((float(cd[i] + cd[j]) / 2, 1, (cq[i], cq[j]), ocol, 1))
+    # the points + their normals
+    rad = max(2.0, 0.012 * min(w, h))
+    for p_, n_, i_ in zip(P - ctr, Nn, ids):
+        col = FCOL[(i_ - 1) % 3]
+        q, d = cam.proj(np.stack([p_, p_ + 0.08 * ext * n_]))
+        items.append((float(d[0]) + 0.01, 2, q[0], col, (rad, 1.0)))
+        if np.any(n_):
+            items.append((float(d.mean()), 1, (q[0], q[1]), tuple(int(0.6 * c) for c in col), 1))
+    paint(sub, items)
+    # legend + numbers
+    n_by = {i: ids.count(i) for i in sorted(set(ids))}
+    yy = y0 + 40
+    for i, nb in n_by.items():
+        _put(img, f"ID{i}  {nb} pts", x0 + 10, yy, FCOL[(i - 1) % 3], 0.45)
+        yy += 18
+    if SH.get("valid"):
+        _put(img, SH.get("text", ""), x0 + 10, y0 + h - 30, (120, 230, 250), 0.5)
+        _put(img, f"{SH.get('cloud_n', len(pts))} points fused   fit residual "
+             + (f"{SH['rms']:.2f} mm" if SH.get("rms") is not None else "-")
+             + f"   fingers {2 * (SH.get('r_prop') or 0):.1f} / gels {2 * (SH.get('r_gel') or 0):.1f} mm",
+             x0 + 10, y0 + h - 10, DIM, 0.4)
+    _put(img, f"scale: {2 * ext:.0f} mm across", x0 + w - 160, y0 + 18, DIM, 0.38)
+
+
 def render(S, w=640, h=700, view=None):
     """The whole twin panel (BGR image w x h) from one state dict.
     view: dict(top="3d" | "2d", yaw=deg, pitch=deg) - how the hand is drawn on top."""
@@ -706,6 +792,9 @@ def render(S, w=640, h=700, view=None):
     top_h = h - 34 - n * (card_h + 6) - 6
     if view.get("top", "3d") == "2d":
         draw_top(img, S, 8, 32, w - 16, top_h)
+    elif view.get("top") == "cloud":
+        draw_cloud3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),
+                     view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)))
     else:
         draw_hand3d(img, S, 8, 32, w - 16, top_h, view.get("yaw", -62.0), view.get("pitch", 22.0),
                     view.get("zoom", 1.0), (view.get("pan_x", 0.0), view.get("pan_y", 0.0)))
