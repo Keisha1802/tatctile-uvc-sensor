@@ -237,14 +237,15 @@ class TactileROS:
         msg.header.frame_id = f"tactile_{cam}"
         return msg
 
-    def _send_udp(self, cam, f, events, depth_mm=None):
+    def _send_udp(self, cam, f, events, depth_mm=None, grid_mm=None):
         import json
         msg = {"cam": cam, "t": time.time(), "events": list(events), "src": os.getpid()}
         for k in LABELS:
             v = float(f[k])
             msg[k] = v if v == v else 0.0
-        if self.udp_grid and depth_mm is not None:
-            g = depth_grid(depth_mm, self.udp_grid)
+        gsrc = grid_mm if grid_mm is not None else depth_mm   # the grid may be the SHAPE-ONLY clean depth
+        if self.udp_grid and gsrc is not None:
+            g = depth_grid(gsrc, self.udp_grid)
             if g is not None:
                 msg["grid"] = g
         try:
@@ -252,9 +253,9 @@ class TactileROS:
         except OSError:
             pass                                   # nobody listening / network down: never block the sensor
 
-    def publish(self, cam, f, events, depth_mm=None):
+    def publish(self, cam, f, events, depth_mm=None, grid_mm=None):
         if self.udp is not None:
-            self._send_udp(cam, f, events, depth_mm)
+            self._send_udp(cam, f, events, depth_mm, grid_mm)
         if not self.ok or cam not in self.pubs:
             return
         M, P = self.M, self.pubs[cam]

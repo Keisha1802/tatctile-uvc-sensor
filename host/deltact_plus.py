@@ -453,6 +453,79 @@ def gaussian_density(flow, sigma, subsample=1):
     return cv2.GaussianBlur(acc.reshape(h, w), (0, 0), sigma)
 
 
+# ---------------------------------------------------------------------------------------------------------
+# SHAPE-ONLY DEPTH (not used by the grasp control: its depth / PID input stays exactly as before).
+# The object-shape side gets a cleaner depth map: the global motion of the whole image (gel shift, twist,
+# camera zoom / stretch when the finger mount flexes) and the window border effects removed. See
+# depth_from_flow. Computed from the RAW flow (before deadzone and mask), res["flow_raw"].
+def remove_rigid(flow, mask=None, inner=0.95, affine=True, iters=3, taper=True):
+    """flow minus its best GLOBAL in-plane motion, fitted on the window interior (mask >= inner) and removed
+    with the same taper the flow had (flow ~ mask * raw).
+      affine=True : full affine field (shift, twist, stretch, shear of the WHOLE image: the camera moving /
+                    zooming against the gel when the finger mount flexes, baseline drift) - log 4 Dec 2026: smooth
+                    0-6 px flow over every pad, the depth then showed only a fake band at the pad edge
+      affine=False: translation + rotation only
+    Robust (Huber-like reweighting): a real contact is LOCAL, its flow is an outlier to the global fit and stays."""
+    h, w = flow.shape[:2]
+    m = np.ones((h, w), np.float32) if mask is None else np.asarray(mask, np.float32)
+    sel = m >= inner
+    if int(sel.sum()) < 50:
+        return flow
+    ys, xs = np.nonzero(sel[::4, ::4])
+    ys, xs = ys * 4, xs * 4
+    F = flow[ys, xs].astype(np.float64)                  # k x 2
+    x = (xs - (w - 1) / 2.0) / w
+    y = (ys - (h - 1) / 2.0) / h
+    if affine:
+        A = np.stack([np.ones_like(x), x, y], 1)         # per component: c + a x + b y
+    else:
+        A = None
+    wt = np.ones(len(x))
+    for _ in range(iters):
+        if affine:
+            Aw = A * wt[:, None]
+            P, *_ = np.linalg.lstsq(Aw.T @ A, Aw.T @ F, rcond=None)   # 3 x 2
+            R = F - A @ P
+        else:
+            tx, ty = np.average(F[:, 0], weights=wt), np.average(F[:, 1], weights=wt)
+            xx, yy = x * w, y * h
+            th = float((wt * (xx * (F[:, 1] - ty) - yy * (F[:, 0] - tx))).sum()) / max(float((wt * (xx * xx + yy * yy)).sum()), 1e-9)
+            R = F - np.stack([tx - th * yy, ty + th * xx], 1)
+        r = np.linalg.norm(R, axis=1)
+        s_ = 1.4826 * float(np.median(r)) + 0.05
+        wt = np.minimum(1.0, 1.5 * s_ / np.maximum(r, 1e-9))           # big residual (the contact) -> low weight
+    gy, gx = np.mgrid[0:h, 0:w].astype(np.float32)
+    gx = (gx - (w - 1) / 2.0) / w
+    gy = (gy - (h - 1) / 2.0) / h
+    if affine:
+        rig = np.stack([P[0, 0] + P[1, 0] * gx + P[2, 0] * gy, P[0, 1] + P[1, 1] * gx + P[2, 1] * gy], -1)
+    else:
+        gxp, gyp = gx * w, gy * h
+        rig = np.stack([tx - th * gyp, ty + th * gxp], -1)
+    rig = rig.astype(np.float32)
+    return (flow - (rig * m[..., None] if taper else rig)).astype(np.float32)
+
+
+DEPTH_PAD = 24                                           # px of replicated flow around the window
+
+
+def depth_from_flow(est, flow, mask=None, rigid=True, pad=DEPTH_PAD):
+    """Density depth WITHOUT border artefacts, from the UNMASKED flow (not tapered by the window mask):
+      - the global motion of the whole image (remove_rigid, robust affine fit on the window interior);
+      - the window border: grid points moving inward leave a density DEFICIT along the border (nothing comes
+        in from outside the image), and a flow tapered to 0 by the mask fakes a gradient there -> a false
+        'contact' band along the pad edge (4 Dec 2026). The flow is padded with its own edge values.
+    est = DepthEstimator / GpuDepthEstimator. The caller multiplies the depth by the mask afterwards."""
+    fl = remove_rigid(flow, mask, taper=False) if rigid else np.asarray(flow, np.float32)
+    if pad > 0:
+        fl = cv2.copyMakeBorder(np.ascontiguousarray(fl, np.float32), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    b = getattr(est, "baseline", None)
+    if b is not None and tuple(b.shape[:2]) != tuple(fl.shape[:2]):
+        est.baseline = None                              # the baseline density belongs to the padded size
+    d = est.compute(fl)
+    return d[pad:-pad, pad:-pad] if pad > 0 else d
+
+
 class DepthEstimator:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -578,6 +651,7 @@ class TactileSensor:
         else:
             flow = self.tracker.update(gray)
 
+        flow_raw = flow.copy()                           # for the SHAPE-ONLY depth (depth_from_flow)
         if self.cfg.flow_deadzone > 0:
             mag = np.linalg.norm(flow, axis=2)
             flow[mag < self.cfg.flow_deadzone] = 0.0
@@ -600,7 +674,7 @@ class TactileSensor:
                 kk = cv2.getStructuringElement(
                     cv2.MORPH_ELLIPSE, (self.cfg.depth_open, self.cfg.depth_open))
                 depth = cv2.morphologyEx(depth, cv2.MORPH_OPEN, kk)
-        return {"roi": roi, "gray": gray, "flow": flow,
+        return {"roi": roi, "gray": gray, "flow": flow, "flow_raw": flow_raw,
                 "depth": depth, "stack": self.tracker.stack_size}
 
 

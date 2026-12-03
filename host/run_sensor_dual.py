@@ -57,6 +57,7 @@ import time
 import cv2
 import numpy as np
 
+import deltact_plus as dp
 import run_sensor_fast as rsf          # reuse cameras, profiles, display helpers
 import tactile_ros
 import adaptive_ref
@@ -65,6 +66,9 @@ from run_sensor_fast import dp, SlipLogger, make_slip_grid, slip_features
 FOCAL_AT_1080 = 1426.0
 DIST = (-0.60, -0.21, 0.0, 0.0, 0.0)
 ROI_THRESH = 104
+# SHAPE-ONLY clean depth in the UDP grid ('--no-shape-clean' = the control depth as before; '--shape-hz=N')
+SHAPE_CLEAN = "--no-shape-clean" not in sys.argv
+SHAPE_HZ = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--shape-hz=")), 4.0)
 
 # ─── display theme (BGR) ───
 BG      = (34, 28, 26)      # dark background
@@ -158,6 +162,36 @@ class CamPipe(threading.Thread):
         if self.req_slip_reset:
             self.req_slip_reset = False
             self._prev_D = self._prev_E = self._t_prev = None
+
+    def _shape_grid(self, res, now):
+        """SHAPE-ONLY clean depth (mm) for the UDP grid (object shape / twin / reconstruction). The control's
+        depth (depth_max, area, cx, cy -> PID) is NOT touched. <= --shape-hz (default 4) per camera; between
+        two computations the last one is reused (servo_grasp takes a grid <= 0.5 s old)."""
+        if not SHAPE_CLEAN or res is None or res.get("flow_raw") is None:
+            return None
+        if now - getattr(self, "_sg_t", 0.0) < 1.0 / SHAPE_HZ:
+            return getattr(self, "_sg", None)
+        self._sg_t = now
+        try:
+            if getattr(self, "_sg_est", None) is None:
+                self._sg_est = dp.DepthEstimator(self.cfg)
+            wm, fm = self.sensor.mask, self.sensor.undist.fold_mask
+            if fm is not None:
+                wm = fm.astype(np.float32) if wm is None else wm * fm
+            d = dp.depth_from_flow(self._sg_est, res["flow_raw"], wm)
+            if wm is not None:
+                d = d * wm
+            if self.cfg.depth_min > 0:
+                d[d < self.cfg.depth_min] = 0.0
+            if self.dcal is not None and self.dcal.gain is not None:
+                d = self.dcal.to_mm(d, self.cfg.depth_min)
+            self._sg = d
+        except Exception as e_:                          # noqa: BLE001 - never stop the camera thread
+            if not getattr(self, "_sg_err", False):
+                self._sg_err = True
+                print(f"[WARN] {self.name_}: shape depth off ({e_})")
+            self._sg = None
+        return self._sg
 
     def run(self):
         """Never let one bad frame kill this camera: an exception is printed and the loop goes
@@ -259,7 +293,7 @@ class CamPipe(threading.Thread):
                     for e_ in ev_:
                         print(f"[TACTILE] {self.name_}: {e_}")
                     if self.ros is not None:
-                        self.ros.publish(self.name_, f_, ev_, depth_mm)
+                        self.ros.publish(self.name_, f_, ev_, depth_mm, self._shape_grid(res, t_now))
                     self._aref_n = getattr(self, "_aref_n", 0) + 1
                     if self.aref is not None and (self._aref_n % 2 == 0 or f_["contact"]):
                         why = self.aref.update(flow, bool(f_["contact"]),

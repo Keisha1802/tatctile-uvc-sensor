@@ -741,6 +741,11 @@ class ObjectShape:
         txt = {"cylinder": f"CYLINDER  diam {d:.0f} mm", "sphere": f"SPHERE  diam {d:.0f} mm",
                "box": f"BOX  width {d:.0f} mm", "edge": "EDGE / CORNER",
                "unknown": f"SHAPE ?  ~{d:.0f} mm across (contacts too light / at the pad edges)"}[e["shape"]]
+        if e["shape"] == "unknown":                      # like a closed-eye guess: say the most likely one
+            pc_ = {k: v for k, v in (e.get("p_class") or {}).items() if k in ("cylinder", "sphere", "box")}
+            if pc_:
+                b_ = max(pc_, key=pc_.get)
+                txt = f"SHAPE ?  probably {b_.upper()} ({100 * pc_[b_]:.0f} %)  ~{d:.0f} mm across"
         lab = label(e["shape"], d)
         return dict(valid=True, shape=e["shape"], d_mm=round(d, 1), r_mm=round(e["r_mm"], 2),
                     conf=round(e["conf"], 2), centre=e.get("centre"), axis=e.get("axis"),
