@@ -54,6 +54,7 @@ import numpy as np
 
 from contact_model import patch_ll, patch_size
 from grasp_cues import GraspCues
+from object_library import MATCH
 
 CALIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "object_shape_calib.json")
 PHI_OPEN, PHI_CLOSED = -25.0, 35.0          # deg from vertical (+ = inwards) at the taught open / closed pose
@@ -289,6 +290,7 @@ class ObjectShape:
     def __init__(self, geom=None, log=print, tau=0.25):
         self.G, self.log, self.tau = geom or Geom(), log, tau
         self.on_release = None                           # callback(self) when a grasp ends (save the memory)
+        self.library = None                              # object_library.TouchLibrary: recognise known objects
         self.samples = []
         self.load()
         self.reset()
@@ -385,6 +387,12 @@ class ObjectShape:
             del self.mem[keys[i]]
         return int(kill.sum())
 
+    def signature(self):
+        """this grasp's touch signature (object_library) or None (no HOLD frames yet)"""
+        if self.sig_n < 3:
+            return None
+        return {k: v / self.sig_n for k, v in self.sig_sum.items()}
+
     def mem_points(self):
         """the reconstructed surface: (points k x 3, unit normals k x 3, weights k, finger ids k)"""
         if not self.mem:
@@ -443,6 +451,7 @@ class ObjectShape:
         # (sum of points / normals / weights per voxel) -> the object surface reconstructs while it is held
         self.mem = {}                                    # voxel -> [p_sum(3), n_sum(3), w_sum, count, fid, t_last]
         self.cues = GraspCues()
+        self.sig_sum, self.sig_n = {}, 0                 # touch signature of this grasp (HOLD frames)
         self._pad_last = {}                              # finger id -> pad centre at the last carving
         self._pad_prev = {}                              # finger id -> pad centre in the previous frame
         self._carve_err = False
@@ -687,6 +696,7 @@ class ObjectShape:
         cm_txt = []
         cls3 = ("sphere", "cylinder", "box")
         acc, wsum = {c: 0.0 for c in cls3}, 0.0
+        pcs = []
         for p in pads:
             g_ = grids.get(p["id"])
             if g_ is None:
@@ -704,6 +714,7 @@ class ObjectShape:
             for c in cls3:
                 acc[c] += w_ * ex[c] / z_
             wsum += w_
+            pcs.append(Pc)
             cm_txt.append(f"ID{p['id']} {Pc['len']:.0f}x{Pc['wid']:.0f}mm"
                           + (f" k{Pc['rho']:.2f}" if Pc.get("rho") is not None else "")
                           + ("|cut" if Pc.get("cut") else "") + f" w{w_:.1f}")
@@ -745,6 +756,26 @@ class ObjectShape:
             e["conf"] = (1 - a) * e["conf"] + a * conf * pc_[shown] * (0.5 if shown == "unknown" else 1.0)
             e["n"] += 1
         self.est["p_class"] = {k: round(v, 2) for k, v in pc_.items() if v >= 0.05}
+        # TOUCH SIGNATURE of this grasp (object_library.py): averaged over the HOLD frames
+        if S.get("mode") == "HOLD" and pcs and self.est.get("r_mm"):
+            ks = [P_["rho"] for P_ in pcs if P_.get("rho") is not None] or [0.5]
+            asp = [math.log(max(1.0, P_["aspect"])) for P_ in pcs]
+            cl = [float(f.get("closed") or 0.0) for f in fingers if f.get("contact")]
+            fs_ = dict(diam=2.0 * self.est["r_mm"], spread=100.0 * (max(cl) - min(cl)) if cl else 0.0,
+                       k_mean=float(np.mean(ks)), k_min=float(min(ks)), k_max=float(max(ks)),
+                       asp_mean=float(np.mean(asp)), asp_max=float(max(asp)),
+                       n_open=float(sum(1 for P_ in pcs if P_.get("crossing") or P_.get("ends_inside", 2) <= 1)),
+                       n_closed=float(sum(1 for P_ in pcs if P_.get("ends_inside", 0) >= 2 and not P_.get("cut"))),
+                       n_cut=float(sum(1 for P_ in pcs if P_.get("cut"))),
+                       area=float(np.mean([P_["area_frac"] for P_ in pcs])),
+                       bend=float(np.mean([P_.get("bend") or 0.5 for P_ in pcs])),
+                       p_sphere=pc_.get("sphere", 0.0), p_cylinder=pc_.get("cylinder", 0.0), p_box=pc_.get("box", 0.0))
+            for k_, v_ in fs_.items():
+                self.sig_sum[k_] = self.sig_sum.get(k_, 0.0) + v_
+            self.sig_n += 1
+            if self.library is not None and self.sig_n >= 5:
+                m_ = self.library.match(self.signature())
+                self.est["known"] = None if m_ is None else [m_[0], round(m_[1], 2), round(min(m_[2], 99.0), 2)]
         self.est["edges_only"] = bool(pads and not locs)
         self.est["cues"] = cue_info
         # centre + axis smoothed like the radius (a drawn object that does not jump every frame)
@@ -789,13 +820,16 @@ class ObjectShape:
             if pc_:
                 b_ = max(pc_, key=pc_.get)
                 txt = f"SHAPE ?  probably {b_.upper()} ({100 * pc_[b_]:.0f} %)  ~{d:.0f} mm across"
+        kn = e.get("known")
+        if kn and kn[1] < MATCH:                         # a known object (touch memory)
+            txt = f"{kn[0].upper()}  (felt like it, d {kn[1]:.1f})  |  " + txt
         lab = label(e["shape"], d)
         return dict(valid=True, shape=e["shape"], d_mm=round(d, 1), r_mm=round(e["r_mm"], 2),
                     conf=round(e["conf"], 2), centre=e.get("centre"), axis=e.get("axis"),
                     length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
                     kinds=e.get("kinds"), phis=e.get("phis"), label=lab, cloud=e.get("cloud") or [],
                     cloud_n=e.get("cloud_n", 0), rms=None if e.get("rms") is None else round(float(e["rms"]), 2),
-                    p_class=e.get("p_class"), cues=e.get("cues") or {},
+                    p_class=e.get("p_class"), cues=e.get("cues") or {}, known=e.get("known"),
                     text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %"
                     + ("  [pad edges only]" if e.get("edges_only") else ""),
                     geom=dict(palm_r=self.G.palm_r, finger_l=self.G.finger_l))

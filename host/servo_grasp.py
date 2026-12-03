@@ -348,6 +348,7 @@ from wrist_torsion import WristTorsion
 import twin_view
 from load_estimator import LoadEstimator, LoadGrip
 from object_tilt import ObjectTilt
+from object_library import TouchLibrary
 from object_shape import ObjectShape, Geom as ShapeGeom
 from hand_model import HandModel, PALM_Z, PAD_W as CAD_PAD_W, PAD_H as CAD_PAD_H
 from cam_orient import CamOrientBayes, to_pad as cam_to_pad
@@ -3499,8 +3500,14 @@ def main():
              + "  ".join(f"ID{k_} {v_:+.1f}" for k_, v_ in sorted(HM.cad_servo.items()))
              + "  (--cad-servo=ID1,ID2,ID3 to correct)")
     st["shapeobj"] = ObjectShape(SG, log=note)
+    # TOUCH MEMORY (object_library.py): grasps with --object=NAME teach, every grasp is compared with them
+    st["shapeobj"].library = TouchLibrary(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs",
+                                                       "object_library.json"), log=note)
 
     def _save_recon(so):                                 # every grasp's tactile reconstruction -> a PLY file
+        sig_ = so.signature()                            # teach the touch memory with a named object
+        if sig_ and obj_name:
+            so.library.add(obj_name, sig_)
         d_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs")
         os.makedirs(d_, exist_ok=True)
         pth = so.save_memory(os.path.join(d_, time.strftime("recon_%Y%m%d_%H%M%S.ply")))
