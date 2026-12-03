@@ -1034,7 +1034,7 @@ def main():
     lag_slow = opt(args, "lag-slow", 4.0)               # deg: a servo lagging more than this slows the target
     fast_load = opt(args, "fast-load", 0.45)            # Nm: a finger in its fast approach that loads up (and
                                                          # rising) met the object EARLY -> slow at once
-    accel = opt(args, "accel", 200.0)                   # deg/s^2: acceleration / braking of every joint
+    accel = opt(args, "accel", 400.0)                   # deg/s^2: acceleration / braking of every joint
     pg_margin = opt(args, "pregrasp-margin", 8.0)       # deg before the learned contact angle
     pg_unknown = opt(args, "pregrasp-unknown", 25.0)    # deg before the closed pose if nothing is learned
     pre_depth = opt(args, "pre-depth", 0.03)            # mm: the gel starts to feel the object ...
@@ -1044,7 +1044,7 @@ def main():
     v_max = opt(args, "vmax", 6.0)                       # deg/s, PID output limit
     dead = opt(args, "deadband", 0.02)                   # mm: grip error below this -> no grip motion
     dead_bal = opt(args, "deadband-bal", 0.008)          # mm: finger-to-finger difference below this -> balanced
-    kbi = opt(args, "kbal-i", 4.0)                       # deg/s per (mm*s): slow integral that removes what is left
+    kbi = opt(args, "kbal-i", 6.0)                       # deg/s per (mm*s): slow integral that removes what is left
     # CENTRE PID: once ALL fingers touch, a zero-sum PID on the finger ANGLES (ID1-3) moves the held
     # object to the middle of the hand until the finger degrees are (almost) equal: the finger that is
     # closed further opens, the others close by the same amount -> the grip itself does not change
@@ -1112,15 +1112,15 @@ def main():
     base_probe = opt(args, "base-probe", 0.8)            # deg: probe step per base joint (identification);
                                                          # halved automatically if a probe disturbs the grasp
     base_max = opt(args, "base-max", 6.0)                # deg: base never moves further than this from its pose
-    base_speed = opt(args, "base-speed", 2.5)            # deg/s (servo)
-    gs_speed = opt(args, "grip-turn-speed", 12.0)        # deg/s: rotation joints when the grip type changes
+    base_speed = opt(args, "base-speed", 5.0)            # deg/s (servo)
+    gs_speed = opt(args, "grip-turn-speed", 24.0)        # deg/s: rotation joints when the grip type changes
     par_ratio = opt(args, "par-ratio", 1.6)              # PARALLEL grip: lone finger depth / pair finger depth
     use_par = "--no-par-align" not in args
     gs_load = opt(args, "grip-turn-load", 0.45)          # Nm: a turning rotation joint stops above this (collision)
     base_gain = opt(args, "base-kp", opt(args, "base-gain", 1.5))   # PID on the base: P (1/s) ...
     base_ki = opt(args, "base-ki", 0.5)                  # ... I (1/s^2): pushes on until the tactile error is 0
     base_kd = opt(args, "base-kd", 0.15)                 # ... D (-): damps the push (filtered)
-    probe_speed = opt(args, "probe-speed", 3.0)          # deg/s while probing
+    probe_speed = opt(args, "probe-speed", 6.0)          # deg/s while probing
     probe_wait = opt(args, "probe-wait", 0.45)           # s at each probe position (sensor + filter lag ~0.3 s)
     start_wait = opt(args, "base-start", 0.6)            # s the fingers must stand still before the base starts
     base_patience = opt(args, "base-patience", 8.0)      # s without progress (new finger / rising depth) -> base stops
@@ -1128,7 +1128,7 @@ def main():
     base_min_eff = opt(args, "base-min-eff", 0.008)      # mm/deg: weaker base joints are not used
     need = None                                          # set below: fingers that must touch (default: all)
     search_step = opt(args, "search-step", 1.0)          # deg per base search step
-    search_speed = opt(args, "search-speed", 2.0)        # deg/s of the base while searching
+    search_speed = opt(args, "search-speed", 4.0)        # deg/s of the base while searching
     search_settle = opt(args, "search-settle", 0.6)      # s to wait after each step
     # optical flow in the base alignment: tangential gel shear (px, from the flow inside the contact)
     # means the object pushes the finger sideways -> the base also drives the shear to zero
@@ -1146,12 +1146,12 @@ def main():
     slip_boost = "--slip-boost" in args
     slip_hold = opt(args, "slip-hold", 0.6)
     independent = "--independent" in args               # old: one PID per finger (fingers can fight)
-    kb = opt(args, "kbal", 6.0)                          # deg/s per mm: balance between the fingers
-    search = opt(args, "search", 3.0)                    # deg/s, closing speed after the first contact
+    kb = opt(args, "kbal", 10.0)                          # deg/s per mm: balance between the fingers
+    search = opt(args, "search", 6.0)                    # deg/s, closing speed after the first contact
     over = opt(args, "overclose", 0.0)                   # deg a finger may close past the taught closed pose (0 = never)
     advance = opt(args, "advance", 10.0)                 # deg a finger may go on PAST the closed pose while its
                                                          # sensor still feels nothing (forward, toward the object)
-    adv_speed = opt(args, "advance-speed", 3.0)          # deg/s while advancing
+    adv_speed = opt(args, "advance-speed", 6.0)          # deg/s while advancing
     adv_load = opt(args, "advance-load", 0.5)            # Nm: an advancing finger pauses at this load ...
     adv_hyst = opt(args, "advance-hyst", 0.12)           # ... and goes on once it is this much lower again
     yield_on = "--no-yield" not in args                  # touching fingers give way while another one still seeks
@@ -1261,7 +1261,7 @@ def main():
     rg_after = opt(args, "regrasp-after", 10.0)          # s after the first contact without HOLD
     rg_spread = opt(args, "regrasp-spread", 10.0)        # deg: finger angles this far apart = extreme
     rg_edge = opt(args, "regrasp-edge", 0.8)             # |contact centre| (-1..1) = at the pad edge
-    rg_rot_v = opt(args, "regrasp-rot-speed", 6.0)       # deg/s of the re-grasp rotation
+    rg_rot_v = opt(args, "regrasp-rot-speed", 12.0)       # deg/s of the re-grasp rotation
     rot_map = {}                                         # finger ID -> its rotation servo ID
     for kv in opt(args, "rot-map", "1:4,2:5,3:6", str).split(","):
         if ":" in kv:

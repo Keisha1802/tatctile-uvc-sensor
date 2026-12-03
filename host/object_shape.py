@@ -453,6 +453,7 @@ class ObjectShape:
         self.mem = {}                                    # voxel -> [p_sum(3), n_sum(3), w_sum, count, fid, t_last]
         self.cues = GraspCues()
         self.sig_sum, self.sig_n = {}, 0                 # touch signature of this grasp (HOLD frames)
+        self._width = None
         self.surf_vecs = []                              # this grasp's pad imprint features (HOLD) for teaching
         self._pad_last = {}                              # finger id -> pad centre at the last carving
         self._pad_prev = {}                              # finger id -> pad centre in the previous frame
@@ -669,6 +670,22 @@ class ObjectShape:
             # the gel map is blurred: its radius is good for a pen, poor once the contact is a few cells wide
             ws_.append(1.0 / ((0.5 if self.G.model is not None else 0.35) * R_g) ** 2)
         R = float(np.average(Rs_, weights=ws_)) if Rs_ else None
+        # OPPOSING PADS (parallel / 2-finger grip, or any two pads facing each other): the object's width /
+        # diameter is simply the distance between the two contact surfaces along their normals - measured
+        # directly, no circle fit through 2-3 points (4 Dec 04:26: a parallel object read '~109 mm')
+        self._width = None
+        if len(pads) >= 2:
+            best_ = None
+            for i_ in range(len(pads)):
+                for j_ in range(i_ + 1, len(pads)):
+                    c_ = float(N[i_] @ N[j_])
+                    if c_ < -0.5 and (best_ is None or c_ < best_[0]):
+                        nd_ = N[i_] - N[j_]
+                        nd_ = nd_ / max(1e-9, float(np.linalg.norm(nd_)))
+                        best_ = (c_, abs(float((P[i_] - P[j_]) @ nd_)), pads[i_]["id"], pads[j_]["id"])
+            if best_ is not None and 2.0 < best_[1] < 150.0:
+                self._width = best_
+                R = 0.5 * best_[1]                           # the measured width is the size
         conf = min(1.0, 0.25 * len(pads) + 0.15 * len(locs) + (0.2 if R_p is not None and R_g is not None
                                                                 and abs(R_p - R_g) < 0.4 * max(R_p, R_g) else 0.0))
         if shape == "unknown" or R is None:
@@ -784,6 +801,8 @@ class ObjectShape:
                 m_ = self.library.match(self.signature())
                 self.est["known"] = None if m_ is None else [m_[0], round(m_[1], 2), round(min(m_[2], 99.0), 2)]
         self.est["edges_only"] = bool(pads and not locs)
+        self.est["width"] = None if self._width is None else [round(self._width[1], 1), self._width[2], self._width[3]]
+        self.est["contact_len"] = round(max(P_["len"] for P_ in pcs), 1) if pcs else None
         self.est["cues"] = cue_info
         # centre + axis smoothed like the radius (a drawn object that does not jump every frame)
         e0 = self.est
@@ -827,6 +846,10 @@ class ObjectShape:
             if pc_:
                 b_ = max(pc_, key=pc_.get)
                 txt = f"SHAPE ?  probably {b_.upper()} ({100 * pc_[b_]:.0f} %)  ~{d:.0f} mm across"
+        if e.get("width"):                               # measured between two facing pads
+            txt += f"  | width {e['width'][0]:.0f} mm (ID{e['width'][1]}-ID{e['width'][2]} facing)"
+        if e.get("contact_len"):
+            txt += f"  | contact {e['contact_len']:.0f} mm long"
         kn = e.get("known")
         if kn and kn[1] < MATCH:                         # a known object (touch memory)
             txt = f"{kn[0].upper()}  (felt like it, d {kn[1]:.1f})  |  " + txt
