@@ -2478,7 +2478,10 @@ def main():
                 if g["t_ll"] is not None and now - g["t_ll"] >= wait_:
                     g["loadlim"], g["t_ll_off"] = True, None
                     edge = max(abs(float(m.get("cx", 0.0))), abs(float(m.get("cy", 0.0))))
-                    g["offpad"] = (not g["contact"]) or g["d_hat"] < 0.5 * st["depth_ref"] or edge > 0.7
+                    # OFF-PAD only when the gel feels NOTHING. A shallow gel or a contact near the pad edge IS
+                    # contact on the pad (stiff object / depth-ref higher than reachable): just LOAD-LIMIT
+                    # (4 Dec 03:20: pads touching the ball were all flagged OFF-PAD)
+                    g["offpad"] = not g["contact"]
                     note(f"[LOAD-LIMIT] ID {g['id']} presses with {L:.2f} Nm but its gel reads only {g['d_hat']:.2f} mm"
                          + (f" (contact centre {float(m.get('cx', 0.0)):+.2f} {float(m.get('cy', 0.0)):+.2f}"
                             + (" = pad edge" if edge > 0.7 else "") + ")" if g["contact"] else " (no pad contact)")

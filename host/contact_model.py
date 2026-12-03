@@ -56,6 +56,12 @@ def patch_size(g, cell_w, cell_h, rel=0.3, d_min=0.03):
              flat=float(g[m].mean()) / peak, touches=bool(on_border), theta=math.degrees(th), cx=mx, cy=my,
              rho=None, kbig=None, bend=None, ok_curv=False)
     # PRINCIPAL CURVATURES: weighted least-squares quadric over the patch (cells >= rel x peak)
+    # the fit uses the patch AND its falloff (>= 10 % of the peak): a thin strip has only 2-3 cells across
+    # above 30 %, too few to see its curvature
+    mf = g >= max(0.1 * peak, 0.5 * d_min)
+    ys, xs = np.nonzero(mf)
+    X = (xs - (cols - 1) / 2.0) * cell_w
+    Y = -(ys - (rows - 1) / 2.0) * cell_h
     if len(xs) >= 8:
         x, y = X - mx, Y - my
         A = np.stack([np.ones_like(x), x, y, 0.5 * x * x, x * y, 0.5 * y * y], 1)
