@@ -459,7 +459,7 @@ def gaussian_density(flow, sigma, subsample=1):
     return cv2.GaussianBlur(acc.reshape(h, w), (0, 0), sigma)
 
 
-def remove_rigid(flow, mask=None, inner=0.95, affine=True, iters=3):
+def remove_rigid(flow, mask=None, inner=0.95, affine=True, iters=3, taper=True):
     """flow minus its best GLOBAL in-plane motion, fitted on the window interior (mask >= inner) and removed
     with the same taper the flow had (flow ~ mask * raw).
       affine=True : full affine field (shift, twist, stretch, shear of the WHOLE image: the camera moving /
@@ -503,7 +503,28 @@ def remove_rigid(flow, mask=None, inner=0.95, affine=True, iters=3):
     else:
         gxp, gyp = gx * w, gy * h
         rig = np.stack([tx - th * gyp, ty + th * gxp], -1)
-    return (flow - rig.astype(np.float32) * m[..., None]).astype(np.float32)
+    rig = rig.astype(np.float32)
+    return (flow - (rig * m[..., None] if taper else rig)).astype(np.float32)
+
+
+DEPTH_PAD = 24                                           # px of replicated flow around the window
+
+
+def depth_from_flow(est, flow, mask=None, rigid=True, pad=DEPTH_PAD):
+    """Density depth WITHOUT border artefacts, from the UNMASKED flow (not tapered by the window mask):
+      - the global motion of the whole image (remove_rigid, robust affine fit on the window interior);
+      - the window border: grid points moving inward leave a density DEFICIT along the border (nothing comes
+        in from outside the image), and a flow tapered to 0 by the mask fakes a gradient there -> a false
+        'contact' band along the pad edge (4 Dec 2026). The flow is padded with its own edge values.
+    est = DepthEstimator / GpuDepthEstimator. The caller multiplies the depth by the mask afterwards."""
+    fl = remove_rigid(flow, mask, taper=False) if rigid else np.asarray(flow, np.float32)
+    if pad > 0:
+        fl = cv2.copyMakeBorder(np.ascontiguousarray(fl, np.float32), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    b = getattr(est, "baseline", None)
+    if b is not None and tuple(b.shape[:2]) != tuple(fl.shape[:2]):
+        est.baseline = None                              # the baseline density belongs to the padded size
+    d = est.compute(fl)
+    return d[pad:-pad, pad:-pad] if pad > 0 else d
 
 
 class DepthEstimator:
@@ -631,6 +652,10 @@ class TactileSensor:
         else:
             flow = self.tracker.update(gray)
 
+        # the depth is made from the RAW flow (no deadzone, no mask): the deadzone cuts a smooth global flow into
+        # patches with hard edges, which the density reads as fake contacts; depth_from_flow removes the global
+        # motion itself and depth_min cleans the noise
+        flow_nm = flow.copy()
         if self.cfg.flow_deadzone > 0:
             mag = np.linalg.norm(flow, axis=2)
             flow[mag < self.cfg.flow_deadzone] = 0.0
@@ -642,13 +667,11 @@ class TactileSensor:
 
         depth = None
         if self.cfg.enable_depth:
-            fl_d = flow
-            if getattr(self.cfg, "depth_rigid_remove", True):
-                wm = self.mask if self.mask is not None else None
-                if fm is not None:
-                    wm = fm.astype(np.float32) if wm is None else wm * fm
-                fl_d = remove_rigid(flow, wm)
-            depth = self.depth.compute(fl_d)
+            wm = self.mask if self.mask is not None else None
+            if fm is not None:
+                wm = fm.astype(np.float32) if wm is None else wm * fm
+            depth = depth_from_flow(self.depth, flow_nm, wm,
+                                    rigid=getattr(self.cfg, "depth_rigid_remove", True))
             if self.mask is not None:
                 depth = depth * self.mask
             if fm is not None:
@@ -659,7 +682,7 @@ class TactileSensor:
                 kk = cv2.getStructuringElement(
                     cv2.MORPH_ELLIPSE, (self.cfg.depth_open, self.cfg.depth_open))
                 depth = cv2.morphologyEx(depth, cv2.MORPH_OPEN, kk)
-        return {"roi": roi, "gray": gray, "flow": flow,
+        return {"roi": roi, "gray": gray, "flow": flow, "flow_depth": flow_nm,
                 "depth": depth, "stack": self.tracker.stack_size}
 
 
