@@ -178,7 +178,7 @@ Options:
                      modal: two modes that never fight -
                        grip (common mode): the mean-depth PID, same speed for all touching fingers,
                          tapered to 0 as the highest load goes from --load-ff=0.75 x --grip-load to it
-                       position (differential mode): ONE zero-sum PID (--md-kp=0.6 --md-ki=0.1
+                       position (differential mode): ONE zero-sum PID (--md-kp=1.0 --md-ki=0.18
                          --md-kd=0.05, <= --md-vmax=3 deg/s, --md-dead=0.5) on the blended error
                          (mean angle - own) + --md-wd=10 deg/mm x (mean depth - own)
                          + --md-wl=20 deg/Nm x (mean - own) of the load ABOVE --load-ff x --grip-load (a finger
