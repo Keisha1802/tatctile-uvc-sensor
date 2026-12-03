@@ -141,7 +141,7 @@ Options:
                      readings when the fingers stand as in the CAD file (default: the circular grip's OPEN pose;
                      check: in that pose each pad is 71 mm from the hand axis). --no-cad = the old schematic hand.
                      twin_viewer.py shows / records / replays it anywhere, also from a grasp CSV log.
-                     --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=1,1,1
+                     --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=-1,-1,-1
   --mounted          the object is FIXED (wall / table mount): touching fingers wait at a light touch
                      (--mounted-touch=0.10 mm) until all pads touch, then squeeze together to the target
                      depth at any angle; no angle centring (only the depths are evened out); the squeeze
