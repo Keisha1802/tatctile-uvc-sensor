@@ -19,6 +19,17 @@ Two kinds of evidence are fused, exactly as a hand does it:
         are measured by the gel far better than by the finger angles
     Each pad votes for a kind (line / point / flat) and a local radius.
 
+    GEL POINT CLOUD (the main fit): every cell of every touching gel becomes a 3-D surface point in the hand
+    frame (pad pose + cell position - gel depth along the pad normal), with the object's surface normal from
+    the depth gradient. All pads together, kept over the last 1.5 s of the grasp -> a few hundred points:
+      - cylinder axis = the direction all surface normals are perpendicular to (or from the line patches:
+        the axis lies in every pad's plane of (patch direction, pad normal)), then a circle fit around it
+      - sphere = c = s - R * normal over all points
+      the smaller robust residual (nudged by the patch votes) picks the model.
+    A patch cut off by the pad border (object at the pad edge) adds its points with a low weight but no
+    shape vote / direction / curvature (those describe the border); only pad edges touching -> "[pad edges
+    only]", lower confidence.
+
     R = inverse-variance mix of the proprioceptive radius (good for big objects) and the gel radius (good
     for small ones), smoothed over the grasp (contacts accumulate while the fingers close, like exploring).
 
@@ -105,6 +116,11 @@ def local_shape(g, pad_w, pad_h, min_depth=0.06):
     except np.linalg.LinAlgError:
         k = np.array([0.0, 0.0])
     area = n / float(rows * cols)
+    # CUT patch: it runs into the pad's border (the object touches the pad edge / beyond it) -> its shape,
+    # direction and curvature describe the border, not the object (it still adds 3-D surface points)
+    # (a line ACROSS the whole pad touches two opposite borders: that is a long object, not a cut)
+    tb, bb, lb, rb = bool(m[0, :].any()), bool(m[-1, :].any()), bool(m[:, 0].any()), bool(m[:, -1].any())
+    cut = (tb != bb) or (lb != rb)
     flat_top = float((Z >= 0.85 * peak).sum()) / n        # a flat face presses a plateau
     # half width across the patch (minor axis, 2 sigma ~ the edge of a parabolic profile)
     a_minor = 2.0 * math.sqrt(l2)
@@ -121,7 +137,7 @@ def local_shape(g, pad_w, pad_h, min_depth=0.06):
         kind = "point"
         km = 0.5 * (k[0] + k[1])
         r = 1.0 / km if km > 1.0 / 200.0 else r_width
-    return dict(kind=kind, r_mm=float(min(r, 1e3)), elong=float(elong), theta=float(theta), area=float(area),
+    return dict(kind=kind, r_mm=float(min(r, 1e3)), elong=float(elong), theta=float(theta), area=float(area), cut=bool(cut),
                 peak=peak, k=[float(k[0]), float(k[1])], cx_mm=mx, cy_mm=my)
 
 
@@ -152,6 +168,78 @@ def fit_center(P, N, A=None):
     if A is not None:
         c = c - (c @ A) * A + along * A
     return c, R, float(np.sqrt(np.mean(res ** 2)))
+
+
+def pad_cloud(G, p, g, pad_map="", rel=0.3, step=2):
+    """ONE PAD'S GEL AS 3-D SURFACE POINTS: every depth-map cell in the contact (>= rel x peak) is a point of
+    the object's surface in the hand frame (mm): pad centre + x * across + y * along - depth * pad normal; its
+    outward object normal from the depth gradient. -> (points k x 3, normals k x 3, weights k) or None"""
+    if g is None:
+        return None
+    g = np.asarray(g, np.float32)
+    peak = float(g.max()) if g.size else 0.0
+    if peak < 0.06:
+        return None
+    rows, cols = g.shape
+    cw, ch = G.pad_w / cols, G.pad_h / rows
+    c0, fa, n, u = G.pad(p["id"], p["servo"], p["th"], p["rot"])
+    av, au = fa, u                                       # image rows -> along the finger, columns -> across
+    if "swap" in pad_map:
+        av, au = au, av
+    if "flipx" in pad_map:
+        au = -au
+    if "flipy" in pad_map:
+        av = -av
+    zx = np.gradient(g, cw, axis=1)
+    zy = -np.gradient(g, ch, axis=0)                     # y up (row 0 = towards the fingertip)
+    ys, xs = np.nonzero(g >= rel * peak)
+    sel = ((ys % step) == 0) & ((xs % step) == 0)
+    if sel.sum() >= 12:                                  # thin out big patches, keep every cell of small ones
+        ys, xs = ys[sel], xs[sel]
+    if len(xs) < 3:
+        return None
+    X = (xs - (cols - 1) / 2.0) * cw
+    Y = -(ys - (rows - 1) / 2.0) * ch
+    Z = g[ys, xs]
+    pts = c0 + X[:, None] * au + Y[:, None] * av - Z[:, None] * n
+    sx = au[None, :] - zx[ys, xs][:, None] * n           # surface tangents
+    sy = av[None, :] - zy[ys, xs][:, None] * n
+    nr = np.cross(sx, sy)
+    nr /= np.maximum(np.linalg.norm(nr, axis=1, keepdims=True), 1e-9)
+    nr[(nr @ -n) < 0] *= -1.0                            # outward from the object = towards the pad
+    return pts, nr, (Z / peak).astype(np.float64)
+
+
+def fit_sphere_cloud(P, Nout, w):
+    """c = s - R * nout over all surface points (weighted) -> centre, R, robust residual (mm)"""
+    k = len(P)
+    M = np.zeros((3 * k, 4))
+    M[:, :3] = np.tile(np.eye(3), (k, 1))
+    M[:, 3] = Nout.reshape(-1)
+    sw = np.repeat(np.sqrt(w), 3)
+    sol = np.linalg.lstsq(M * sw[:, None], P.reshape(-1) * sw, rcond=None)[0]
+    c, R = sol[:3], float(sol[3])
+    res = np.abs(np.linalg.norm(P - c, axis=1) - abs(R))
+    return c, abs(R), float(np.median(res))
+
+
+def fit_cylinder_cloud(P, Nout, w, A=None):
+    """axis = the direction every surface normal is perpendicular to (smallest eigenvector of the normal
+    scatter) unless given; then the circle in the plane normal to it -> centre (on the axis, at the points'
+    mean height), R, axis, robust residual, normal-scatter ratio (~0 = a true cylinder)"""
+    C = (Nout * w[:, None]).T @ Nout / max(1e-9, float(w.sum()))
+    ev, evec = np.linalg.eigh(C)
+    if A is None:
+        A = evec[:, 0]
+    A = np.asarray(A, float) / np.linalg.norm(A)
+    flat = float(ev[0] / max(1e-9, ev[2]))
+    Pp = P - np.outer(P @ A, A)
+    Np = Nout - np.outer(Nout @ A, A)
+    Np /= np.maximum(np.linalg.norm(Np, axis=1, keepdims=True), 1e-9)
+    c, R, _ = fit_sphere_cloud(Pp, Np, w)
+    c = c - (c @ A) * A + float(np.average(P @ A, weights=w)) * A
+    d_ax = np.linalg.norm(np.cross(P - c, A), axis=1)
+    return c, R, A, float(np.median(np.abs(d_ax - R))), flat
 
 
 def label(shape, d_mm):
@@ -227,6 +315,7 @@ class ObjectShape:
     # ---- estimate ------------------------------------------------------------------------------------
     def reset(self):
         self.est, self.t_last, self.last_pads, self.last_axis, self.said = None, None, None, None, ""
+        self.cloud = []                                  # [(t, points, normals, weights, finger id)] of the grasp
 
     def _pads3d(self, pads):
         P, N = [], []
@@ -238,7 +327,7 @@ class ObjectShape:
             N.append(n)
         return np.array(P), np.array(N)
 
-    def update(self, now, S, grids, tilt_axis=None):
+    def update(self, now, S, grids, tilt_axis=None, keep_s=1.5):
         """S = the twin state (fingers, layout), grids = {finger id: depth map mm} of the touching pads."""
         fingers = S.get("fingers") or []
         layout = S.get("layout") or [90, 210, 330]
@@ -261,7 +350,7 @@ class ObjectShape:
             return self.out()
         self.t_last = now
         P, N = self._pads3d(pads)
-        locs = [p["loc"] for p in pads if p["loc"]]
+        locs = [p["loc"] for p in pads if p["loc"] and not p["loc"].get("cut")]   # whole patches only
         votes = {"line": 0.0, "point": 0.0, "flat": 0.0}
         for L in locs:
             votes[L["kind"]] += 1.0 + (min(L["elong"], 4.0) - 1.6 if L["kind"] == "line" else 0.0)
@@ -270,17 +359,46 @@ class ObjectShape:
         if tilt_axis is not None:
             A = np.asarray(tilt_axis, float)
         else:
-            acc = np.zeros(3)
-            for p, (c, n) in zip(pads, zip(P, N)):
+            # each line patch says: the axis lies in the plane of (its direction on the pad, the pad normal)
+            # -> A is perpendicular to m = v x n of every pad; A = the least-squares common direction
+            Mm = np.zeros((3, 3))
+            for p, n_p in zip(pads, N):
                 L = p["loc"]
-                if L and L["kind"] == "line":
+                if L and L["kind"] == "line" and not L.get("cut"):
                     _, fa, n_, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
                     a_ = math.radians(L["theta"])
                     v = math.cos(a_) * u + math.sin(a_) * fa
-                    acc += v if (acc @ v) >= 0 else -v
-            A = acc / np.linalg.norm(acc) if np.linalg.norm(acc) > 1e-6 else None
+                    m = np.cross(v, n_)
+                    Mm += (min(L["elong"], 4.0) - 1.0) * np.outer(m, m)
+            n_line = sum(1 for p in pads if p["loc"] and p["loc"]["kind"] == "line" and not p["loc"].get("cut"))
+            if n_line >= 2:
+                A = np.linalg.eigh(Mm)[1][:, 0]
+            elif n_line == 1:                            # one pad: its patch direction
+                p = next(p for p in pads if p["loc"] and p["loc"]["kind"] == "line" and not p["loc"].get("cut"))
+                _, fa, n_, u = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
+                a_ = math.radians(p["loc"]["theta"])
+                A = math.cos(a_) * u + math.sin(a_) * fa
         r_loc = {k_: [self.G.k_loc * L["r_mm"] for L in locs if L["kind"] == k_ and L["r_mm"] < 200]
                  for k_ in ("line", "point")}
+        # THE GEL SURFACES AS ONE 3-D POINT CLOUD (all cells of all touching pads, kept for keep_s while the
+        # grasp goes on: contacts accumulate as the fingers close / the pads move)
+        for p in pads:
+            pc_ = pad_cloud(self.G, p, grids.get(p["id"]), S.get("pad_map") or "")
+            if pc_ is not None:                          # a cut patch (pad edge): its gradients are the edge's
+                w_ = pc_[2] * (0.25 if (p["loc"] or {}).get("cut") else 1.0)
+                self.cloud.append((now, pc_[0], pc_[1], w_, p["id"]))
+        self.cloud = [c_ for c_ in self.cloud if now - c_[0] <= keep_s][-60:]
+        ids_ = {c_[4] for c_ in self.cloud}
+        cloud_fit = None
+        if len(ids_) >= 2:
+            CP = np.vstack([c_[1] for c_ in self.cloud])
+            CN = np.vstack([c_[2] for c_ in self.cloud])
+            CW = np.concatenate([c_[3] for c_ in self.cloud])
+            sc_, sR, sres = fit_sphere_cloud(CP, CN, CW)
+            cc_, cR, cA, cres, flat_ = fit_cylinder_cloud(CP, CN, CW, A)
+            cloud_fit = dict(sphere=(sc_, sR, sres), cylinder=(cc_, cR, cA, cres), flat=flat_, n=len(CP))
+            if A is None and flat_ < 0.08:
+                A = cA                                   # the normals say: a cylinder along this axis
         shape, R_p, rms, cen = "unknown", None, None, None
         if votes["flat"] >= max(votes["line"], votes["point"]) and votes["flat"] > 0:
             shape = "box"
@@ -288,7 +406,17 @@ class ObjectShape:
             shape = "cylinder"
         elif votes["point"] > 0:
             shape = "sphere"
-        if len(pads) >= 2:
+        if cloud_fit is not None and shape != "box":
+            # model choice: the cloud's residuals, nudged by the patch-shape votes
+            sc_, sR, sres = cloud_fit["sphere"]
+            cc_, cR, cA, cres = cloud_fit["cylinder"]
+            s_sph = (sres + 0.15) / (1.0 + 0.5 * votes["point"])
+            s_cyl = (cres + 0.15) / (1.0 + 0.5 * votes["line"]) * (0.7 if cloud_fit["flat"] < 0.08 else 1.0)
+            shape = "cylinder" if s_cyl <= s_sph else "sphere"
+            cen, R_p, rms = (cc_, cR, cres) if shape == "cylinder" else (sc_, sR, sres)
+            if shape == "cylinder":
+                A = cA
+        elif len(pads) >= 2:
             cs, Rs, es = fit_center(P, N)
             if A is not None:
                 cc, Rc, ec = fit_center(P, N, A)
@@ -318,6 +446,8 @@ class ObjectShape:
                                                                 and abs(R_p - R_g) < 0.4 * max(R_p, R_g) else 0.0))
         if shape == "unknown" or R is None:
             conf *= 0.3
+        if pads and not locs:                            # only pad EDGES touch: size ok, shape uncertain
+            conf *= 0.5
         # length along the axis (cylinder): the extent of the contacts along it, a lower bound
         length = None
         if shape == "cylinder" and A is not None:
@@ -331,13 +461,24 @@ class ObjectShape:
             e["r_mm"] = (1 - a) * e["r_mm"] + a * R
             e["conf"] = (1 - a) * e["conf"] + a * conf
             e["n"] += 1
+        self.est["edges_only"] = bool(pads and not locs)
         self.est.update(centre=None if cen is None else [float(v) for v in cen],
                         axis=None if A is None else [float(v) for v in A], rms=rms, r_prop=R_p, r_gel=R_g,
                         length=length, pads=len(pads), kinds=[L["kind"] for L in locs],
+                        cloud=self._cloud_view(), cloud_n=0 if cloud_fit is None else cloud_fit["n"],
                         phis={p["id"]: round(self.G.phi(p["id"], p["servo"]), 1) for p in pads})
         self.last_pads = pads
         self.last_axis = None if A is None else [float(v) for v in A]
         return self.out()
+
+    def _cloud_view(self, n_max=160):
+        """the accumulated gel surface points (mm, rounded), at most n_max, for the twin"""
+        if not self.cloud:
+            return []
+        CP = np.vstack([c_[1] for c_ in self.cloud])
+        ids = np.concatenate([np.full(len(c_[1]), c_[4]) for c_ in self.cloud])
+        k = np.linspace(0, len(CP) - 1, min(n_max, len(CP))).astype(int)
+        return [[round(float(a), 1), round(float(b), 1), round(float(c), 1), int(i)] for (a, b, c), i in zip(CP[k], ids[k])]
 
     def out(self):
         e = self.est
@@ -351,8 +492,10 @@ class ObjectShape:
         return dict(valid=True, shape=e["shape"], d_mm=round(d, 1), r_mm=round(e["r_mm"], 2),
                     conf=round(e["conf"], 2), centre=e.get("centre"), axis=e.get("axis"),
                     length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
-                    kinds=e.get("kinds"), phis=e.get("phis"), label=lab,
-                    text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %",
+                    kinds=e.get("kinds"), phis=e.get("phis"), label=lab, cloud=e.get("cloud") or [],
+                    cloud_n=e.get("cloud_n", 0),
+                    text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %"
+                    + ("  [pad edges only]" if e.get("edges_only") else ""),
                     geom=dict(palm_r=self.G.palm_r, finger_l=self.G.finger_l))
 
     def announce(self, mode):

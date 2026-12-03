@@ -502,6 +502,9 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
                         items.append((float(cd[i_] + cd[j_]) / 2, 1, (cq[i_], cq[j_]), ocol, 2))
         else:
             items.append((float(od), 2, op, ocol, (max(4.0, r_ * cam.s), 0.45)))
+        for q_ in SH.get("cloud") or []:                      # the gel surfaces as 3-D points (per finger colour)
+            qp, qd = cam.proj(np.array(q_[:3], float) * ut + np.array([0.0, 0.0, 0.12]))
+            items.append((float(qd) + 0.2, 2, qp, FCOL[(int(q_[3]) - 1) % 3], (max(1.5, 0.012 * cam.s), 1.0)))
         obj_txt = SH.get("text") or "object"
     elif len(centres) >= 2 or (centres and A is not None):
         oc = np.mean(centres, 0)
@@ -534,7 +537,7 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
             _put(img, it[4], it[2][0], it[2][1], it[3], 0.42)
     _put(img, "3-D HAND  (flexion + rotation + touch on the pads)", x0 + 10, y0 + 18, DIM, 0.42)
     if SH.get("valid"):                                       # the recognised object, readable
-        _put(img, SH.get("text", ""), x0 + 10, y0 + 40, (120, 230, 250), 0.52, 1)
+        _put(img, SH.get("text", ""), x0 + 10, y0 + 62, (120, 230, 250), 0.52, 1)
     _put(img, obj_txt + ("   touch: est." if est_any else "") + "   (pad from behind: dimmed)", x0 + 10,
          y0 + h - 10, DIM, 0.38)
     _put(img, "[ ] - = rotate", x0 + w - 108, y0 + h - 10, (110, 110, 110), 0.38)
