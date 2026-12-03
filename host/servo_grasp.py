@@ -141,7 +141,7 @@ Options:
                      readings when the fingers stand as in the CAD file (default: the circular grip's OPEN pose;
                      check: in that pose each pad is 71 mm from the hand axis). --no-cad = the old schematic hand.
                      twin_viewer.py shows / records / replays it anywhere, also from a grasp CSV log.
-                     --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=-1,-1,-1
+                     --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=-1,-1,-1 --twin-rot-scale=1.34,1.34,1.34 (hand deg per servo deg)
   --mounted          the object is FIXED (wall / table mount): touching fingers wait at a light touch
                      (--mounted-touch=0.10 mm) until all pads touch, then squeeze together to the target
                      depth at any angle; no angle centring (only the depths are evened out); the squeeze
@@ -2932,6 +2932,10 @@ def main():
     twin_mode = opt(args, "twin", "side", str)           # side (next to the panel) | window (own window) | off
     twin_layout = [float(x) for x in opt(args, "twin-layout", "90,210,330", str).split(",")]
     twin_sign = [float(x) for x in opt(args, "twin-rot-sign", "-1,-1,-1", str).split(",")]
+    # rotation joint: degrees on the hand per servo degree. Fitted (3 Dec) from the poses as they are on the
+    # hand: circular = pads face the axis, 2F parallel = ID1 and ID3 pads face each other, push = ID1 / ID3
+    # turned 90 deg -> 1.34 (one value fits all three within ~10 deg)
+    twin_rscale = [float(x) for x in opt(args, "twin-rot-scale", "1.34,1.34,1.34", str).split(",")]
     # rotation 0 in the twin = the CIRCULAR grip's open pose (pads facing the hand axis, as in the CAD file),
     # whatever grip type is active (log 3 Dec: the raw -55..-70 deg turned every pad sideways)
     try:
@@ -2964,6 +2968,7 @@ def main():
             rj = rot_map.get(g["id"])
             ra = st["servo"][rj - 1][0] if rj and rj - 1 < len(st["servo"]) else None
             rot = ((ra - rot_zero.get(rj - 1, 0.0 if REL[0] else P_open[rj - 1])) * twin_sign[k % len(twin_sign)]
+                   * twin_rscale[k % len(twin_rscale)]
                    if ra is not None else 0.0)              # pose set (parallel): the real turn from zero
             touch = bool(g["contact"])
             if m.get("grid"):
