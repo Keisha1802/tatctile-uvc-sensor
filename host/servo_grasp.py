@@ -3494,6 +3494,14 @@ def main():
              + "  ".join(f"ID{k_} {v_:+.1f}" for k_, v_ in sorted(HM.cad_servo.items()))
              + "  (--cad-servo=ID1,ID2,ID3 to correct)")
     st["shapeobj"] = ObjectShape(SG, log=note)
+
+    def _save_recon(so):                                 # every grasp's tactile reconstruction -> a PLY file
+        d_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs")
+        os.makedirs(d_, exist_ok=True)
+        pth = so.save_memory(os.path.join(d_, time.strftime("recon_%Y%m%d_%H%M%S.ply")))
+        if pth:
+            note(f"[SHAPE] grasp reconstruction saved: {pth} ({len(so.mem)} surface points, {so.out().get('text', '')})")
+    st["shapeobj"].on_release = _save_recon
     # BAYESIAN camera-on-pad orientation (cam_orient.py): inferred from the grasps, used for every gel map
     co_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "cam_orient.json")
     if "--orient-reset" in args and os.path.exists(co_path):

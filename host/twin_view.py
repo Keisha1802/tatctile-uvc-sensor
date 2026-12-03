@@ -948,7 +948,7 @@ def draw_cloud3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0
         yy += 18
     if SH.get("valid"):
         _put(img, SH.get("text", ""), x0 + 10, y0 + h - 30, (120, 230, 250), 0.5)
-        _put(img, f"{SH.get('cloud_n', len(pts))} points fused   fit residual "
+        _put(img, f"{SH.get('cloud_n', len(pts))} surface points in the grasp memory   fit residual "
              + (f"{SH['rms']:.2f} mm" if SH.get("rms") is not None else "-")
              + f"   fingers {2 * (SH.get('r_prop') or 0):.1f} / gels {2 * (SH.get('r_gel') or 0):.1f} mm",
              x0 + 10, y0 + h - 10, DIM, 0.4)
@@ -990,7 +990,7 @@ def render(S, w=640, h=700, view=None):
         for i_, idv in enumerate(sorted(set(ids_))):
             _put(img, f"ID{idv}  {ids_.count(idv)} pts", w - 110, 32 + 54 + 16 * i_, FCOL[(idv - 1) % 3], 0.42)
         if SH_.get("valid"):
-            _put(img, f"{SH_.get('cloud_n', len(pts_))} points fused   fit residual "
+            _put(img, f"{SH_.get('cloud_n', len(pts_))} surface points in the grasp memory   fit residual "
                  + (f"{SH_['rms']:.2f} mm" if SH_.get("rms") is not None else "-")
                  + f"   fingers {2 * (SH_.get('r_prop') or 0):.1f} / gels {2 * (SH_.get('r_gel') or 0):.1f} mm",
                  18, 32 + 82, DIM, 0.38)

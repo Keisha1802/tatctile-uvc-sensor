@@ -19,6 +19,11 @@ Two kinds of evidence are fused, exactly as a hand does it:
         are measured by the gel far better than by the finger angles
     Each pad votes for a kind (line / point / flat) and a local radius.
 
+    TACTILE MEMORY: every gel point of the whole grasp is kept (hand frame, merged in 1 mm voxels, a voxel felt
+    in more frames counts more), so the surface RECONSTRUCTS while the object is held - new contacts (fingers
+    closing further, a regrasp, the object turned by hand) add to it. The fits run on this memory. When the
+    grasp ends it is saved as grasp_logs/recon_YYYYmmdd_HHMMSS.ply (x y z nx ny nz weight finger).
+
     GEL POINT CLOUD (the main fit): every cell of every touching gel becomes a 3-D surface point in the hand
     frame (pad pose + cell position - gel depth along the pad normal), with the object's surface normal from
     the depth gradient. All pads together, kept over the last 1.5 s of the grasp -> a few hundred points:
@@ -280,6 +285,7 @@ def label(shape, d_mm):
 class ObjectShape:
     def __init__(self, geom=None, log=print, tau=0.25):
         self.G, self.log, self.tau = geom or Geom(), log, tau
+        self.on_release = None                           # callback(self) when a grasp ends (save the memory)
         self.samples = []
         self.load()
         self.reset()
@@ -335,12 +341,62 @@ class ObjectShape:
                  f"scale {self.G.scale:.2f}, gel radius x{self.G.k_loc:.2f}  (radius error {rms:.1f} mm)")
 
     # ---- estimate ------------------------------------------------------------------------------------
+    VOX = 1.0                                            # mm
+    MEM_MAX = 20000
+
+    def _mem_add(self, now, P, Nn, W, fid):
+        keys = np.floor(P / self.VOX).astype(np.int64)
+        for k_, p_, n_, w_ in zip(map(tuple, keys), P, Nn, W):
+            v = self.mem.get(k_)
+            if v is None:
+                if len(self.mem) >= self.MEM_MAX:
+                    continue
+                self.mem[k_] = [p_ * w_, n_ * w_, float(w_), 1, int(fid), now]
+            else:
+                v[0] = v[0] + p_ * w_
+                v[1] = v[1] + n_ * w_
+                v[2] += float(w_)
+                v[3] += 1
+                v[5] = now
+
+    def mem_points(self):
+        """the reconstructed surface: (points k x 3, unit normals k x 3, weights k, finger ids k)"""
+        if not self.mem:
+            return None
+        V = list(self.mem.values())
+        W = np.array([v[2] for v in V])
+        P = np.array([v[0] for v in V]) / np.maximum(W[:, None], 1e-9)
+        Nn = np.array([v[1] for v in V])
+        Nn /= np.maximum(np.linalg.norm(Nn, axis=1, keepdims=True), 1e-9)
+        # a voxel felt in many frames is surer: weight grows with its count (saturating)
+        cnt = np.array([v[3] for v in V], float)
+        return P, Nn, (W / cnt) * np.minimum(1.0, cnt / 5.0), np.array([v[4] for v in V])
+
+    def save_memory(self, path):
+        """the grasp's reconstructed surface as a PLY point cloud (x y z nx ny nz finger), hand frame mm"""
+        mp = self.mem_points()
+        if mp is None or len(mp[0]) < 20:
+            return None
+        P, Nn, W, F = mp
+        with open(path, "w") as fh:
+            fh.write("ply\nformat ascii 1.0\n")
+            fh.write(f"comment tactile reconstruction, hand frame mm, object {self.out().get('text', '')}\n")
+            fh.write(f"element vertex {len(P)}\nproperty float x\nproperty float y\nproperty float z\n"
+                     "property float nx\nproperty float ny\nproperty float nz\nproperty float weight\n"
+                     "property uchar finger\nend_header\n")
+            for p_, n_, w_, f_ in zip(P, Nn, W, F):
+                fh.write(f"{p_[0]:.2f} {p_[1]:.2f} {p_[2]:.2f} {n_[0]:.3f} {n_[1]:.3f} {n_[2]:.3f} {w_:.3f} {int(f_)}\n")
+        return path
+
     def reset(self):
         self.est, self.t_last, self.last_pads, self.last_axis, self.said = None, None, None, None, ""
         self.clp = {k: 0.0 for k in ("cylinder", "sphere", "box", "edge", "unknown")}   # class log-posterior
         self.rcls = {}                                   # smoothed radius per class
         self._llr = None
         self.cloud = []                                  # [(t, points, normals, weights, finger id)] of the grasp
+        # TACTILE MEMORY of the whole grasp: every gel point ever felt, in the hand frame, merged in 1 mm voxels
+        # (sum of points / normals / weights per voxel) -> the object surface reconstructs while it is held
+        self.mem = {}                                    # voxel -> [p_sum(3), n_sum(3), w_sum, count, fid, t_last]
 
     def _pads3d(self, pads):
         P, N = [], []
@@ -387,6 +443,11 @@ class ObjectShape:
                              depth=float(f.get("depth") or 0.0), loc=loc))
         if not pads:
             if self.est is not None and self.t_last is not None and now - self.t_last > 0.6:
+                if self.on_release:                      # the grasp is over: keep its reconstruction
+                    try:
+                        self.on_release(self)
+                    except Exception as e_:              # noqa: BLE001 - saving must never stop the grasp
+                        self.log(f"[SHAPE] reconstruction not saved: {e_}")
                 self.reset()
             return self.out()
         self.t_last = now
@@ -441,13 +502,12 @@ class ObjectShape:
             if pc_ is not None:                          # a cut patch (pad edge): its gradients are the edge's
                 w_ = pc_[2] * (0.25 if (p["loc"] or {}).get("cut") else 1.0)
                 self.cloud.append((now, pc_[0], pc_[1], w_, p["id"]))
+                self._mem_add(now, pc_[0], pc_[1], w_, p["id"])
         self.cloud = [c_ for c_ in self.cloud if now - c_[0] <= keep_s][-60:]
-        ids_ = {c_[4] for c_ in self.cloud}
         cloud_fit = None
-        if len(ids_) >= 2:
-            CP = np.vstack([c_[1] for c_ in self.cloud])
-            CN = np.vstack([c_[2] for c_ in self.cloud])
-            CW = np.concatenate([c_[3] for c_ in self.cloud])
+        mp_ = self._mp = self.mem_points()               # fit on the WHOLE grasp's memory, not just the last frames
+        if mp_ is not None and len(set(mp_[3].tolist())) >= 2:
+            CP, CN, CW, _ = mp_
             sc_, sR, sres = fit_sphere_cloud(CP, CN, CW)
             cc_, cR, cA, cres, flat_ = fit_cylinder_cloud(CP, CN, CW, A)
             cloud_fit = dict(sphere=(sc_, sR, sres), cylinder=(cc_, cR, cA, cres), flat=flat_, n=len(CP))
@@ -577,7 +637,7 @@ class ObjectShape:
         self.est.update(centre=None if cen is None else [float(v) for v in cen],
                         axis=None if A is None else [float(v) for v in A], rms=rms, r_prop=R_p, r_gel=R_g,
                         length=length, pads=len(pads), kinds=[L["kind"] for L in locs],
-                        cloud=self._cloud_view(), cloud_n=0 if cloud_fit is None else cloud_fit["n"],
+                        cloud=self._cloud_view(), cloud_n=len(self.mem),
                         phis={p["id"]: round(self.G.phi(p["id"], p["servo"]), 1) for p in pads})
         self.last_pads = pads
         self.last_axis = None if A is None else [float(v) for v in A]
@@ -585,11 +645,10 @@ class ObjectShape:
 
     def _cloud_view(self, n_max=260):
         """the accumulated gel surface points (mm, rounded), at most n_max, for the twin"""
-        if not self.cloud:
+        mp_ = getattr(self, "_mp", None) or self.mem_points()
+        if mp_ is None:
             return []
-        CP = np.vstack([c_[1] for c_ in self.cloud])
-        CN = np.vstack([c_[2] for c_ in self.cloud])
-        ids = np.concatenate([np.full(len(c_[1]), c_[4]) for c_ in self.cloud])
+        CP, CN, _, ids = mp_
         k = np.linspace(0, len(CP) - 1, min(n_max, len(CP))).astype(int)
         return [[round(float(p_[0]), 1), round(float(p_[1]), 1), round(float(p_[2]), 1), int(i),
                  round(float(n_[0]), 2), round(float(n_[1]), 2), round(float(n_[2]), 2)]
