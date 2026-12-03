@@ -328,6 +328,9 @@ class ObjectShape:
     # ---- estimate ------------------------------------------------------------------------------------
     def reset(self):
         self.est, self.t_last, self.last_pads, self.last_axis, self.said = None, None, None, None, ""
+        self.clp = {k: 0.0 for k in ("cylinder", "sphere", "box", "edge", "unknown")}   # class log-posterior
+        self.rcls = {}                                   # smoothed radius per class
+        self._llr = None
         self.cloud = []                                  # [(t, points, normals, weights, finger id)] of the grasp
 
     def _pads3d(self, pads):
@@ -454,6 +457,7 @@ class ObjectShape:
             s_sph = (sres + 0.15) / (1.0 + 0.5 * votes["point"])
             s_cyl = (cres + 0.15) / (1.0 + 0.5 * votes["line"]) * (0.7 if cloud_fit["flat"] < 0.08 else 1.0)
             shape = "cylinder" if s_cyl <= s_sph else "sphere"
+            self._llr = float(np.clip(math.log(max(1e-6, s_sph) / max(1e-6, s_cyl)), -2.0, 2.0))
             cen, R_p, rms = (cc_, cR, cres) if shape == "cylinder" else (sc_, sR, sres)
             if shape == "cylinder":
                 A = cA
@@ -498,14 +502,37 @@ class ObjectShape:
         if shape == "cylinder" and A is not None:
             proj = P @ A
             length = float(proj.max() - proj.min() + max(self.G.pad_h, self.G.pad_w))
+        # SHAPE CLASS as a Bayesian posterior over the grasp (no sphere <-> cylinder flicker): every frame adds
+        # its evidence (sphere vs cylinder: the log ratio of the two fits' residuals; else a vote for the frame's
+        # class), old evidence decays slowly; the shown class changes only when another is >= 80 % likely
+        ll = {k: 0.0 for k in self.clp}
+        if self._llr is not None and shape in ("cylinder", "sphere"):
+            ll["cylinder"] += 0.5 * self._llr
+            ll["sphere"] -= 0.5 * self._llr
+        ll[shape] += 0.6
+        self._llr = None
+        for k in self.clp:
+            self.clp[k] = 0.93 * self.clp[k] + ll[k]
+        mx_ = max(self.clp.values())
+        pc_ = {k: math.exp(v - mx_) for k, v in self.clp.items()}
+        z_ = sum(pc_.values())
+        pc_ = {k: v / z_ for k, v in pc_.items()}
+        a = min(1.0, 0.05 / self.tau)
+        if R is not None:                                # each class keeps its own smoothed size
+            self.rcls[shape] = R if shape not in self.rcls else (1 - a) * self.rcls[shape] + a * R
         e = self.est
-        a = 1.0 if e is None or e["shape"] != shape else min(1.0, 0.05 / self.tau)
-        if e is None or e["shape"] != shape or R is None or e.get("r_mm") is None:
-            self.est = dict(shape=shape, r_mm=R, conf=conf, n=1)
+        shown = e["shape"] if e else shape
+        best_ = max(pc_, key=pc_.get)
+        if best_ != shown and pc_[best_] >= 0.8:
+            shown = best_
+        if e is None or self.rcls.get(shown) is None:
+            self.est = dict(shape=shown, r_mm=self.rcls.get(shown, R), conf=conf, n=1)
         else:
-            e["r_mm"] = (1 - a) * e["r_mm"] + a * R
-            e["conf"] = (1 - a) * e["conf"] + a * conf
+            e["shape"] = shown
+            e["r_mm"] = self.rcls[shown]
+            e["conf"] = (1 - a) * e["conf"] + a * conf * pc_[shown]
             e["n"] += 1
+        self.est["p_class"] = {k: round(v, 2) for k, v in pc_.items() if v >= 0.05}
         self.est["edges_only"] = bool(pads and not locs)
         # centre + axis smoothed like the radius (a drawn object that does not jump every frame)
         e0 = self.est
@@ -551,6 +578,7 @@ class ObjectShape:
                     length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
                     kinds=e.get("kinds"), phis=e.get("phis"), label=lab, cloud=e.get("cloud") or [],
                     cloud_n=e.get("cloud_n", 0), rms=None if e.get("rms") is None else round(float(e["rms"]), 2),
+                    p_class=e.get("p_class"),
                     text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %"
                     + ("  [pad edges only]" if e.get("edges_only") else ""),
                     geom=dict(palm_r=self.G.palm_r, finger_l=self.G.finger_l))
