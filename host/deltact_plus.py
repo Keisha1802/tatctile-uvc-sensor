@@ -459,14 +459,10 @@ def gaussian_density(flow, sigma, subsample=1):
     return cv2.GaussianBlur(acc.reshape(h, w), (0, 0), sigma)
 
 
-def remove_rigid(flow, mask=None, inner=0.95, affine=True, iters=3):
-    """flow minus its best GLOBAL in-plane motion, fitted on the window interior (mask >= inner) and removed
-    with the same taper the flow had (flow ~ mask * raw).
-      affine=True : full affine field (shift, twist, stretch, shear of the WHOLE image: the camera moving /
-                    zooming against the gel when the finger mount flexes, baseline drift) - log 4 Dec 2026: smooth
-                    0-6 px flow over every pad, the depth then showed only a fake band at the pad edge
-      affine=False: translation + rotation only
-    Robust (Huber-like reweighting): a real contact is LOCAL, its flow is an outlier to the global fit and stays."""
+def remove_rigid(flow, mask=None, inner=0.95):
+    """flow minus its best rigid in-plane motion (translation + rotation about the window centre), fitted
+    on the interior (mask >= inner) and removed with the same taper as the flow had (flow ~ mask * raw).
+    Uniform scale is KEPT: a broad press spreads the markers (= real depth)."""
     h, w = flow.shape[:2]
     m = np.ones((h, w), np.float32) if mask is None else np.asarray(mask, np.float32)
     sel = m >= inner
@@ -474,36 +470,17 @@ def remove_rigid(flow, mask=None, inner=0.95, affine=True, iters=3):
         return flow
     ys, xs = np.nonzero(sel[::4, ::4])
     ys, xs = ys * 4, xs * 4
-    F = flow[ys, xs].astype(np.float64)                  # k x 2
-    x = (xs - (w - 1) / 2.0) / w
-    y = (ys - (h - 1) / 2.0) / h
-    if affine:
-        A = np.stack([np.ones_like(x), x, y], 1)         # per component: c + a x + b y
-    else:
-        A = None
-    wt = np.ones(len(x))
-    for _ in range(iters):
-        if affine:
-            Aw = A * wt[:, None]
-            P, *_ = np.linalg.lstsq(Aw.T @ A, Aw.T @ F, rcond=None)   # 3 x 2
-            R = F - A @ P
-        else:
-            tx, ty = np.average(F[:, 0], weights=wt), np.average(F[:, 1], weights=wt)
-            xx, yy = x * w, y * h
-            th = float((wt * (xx * (F[:, 1] - ty) - yy * (F[:, 0] - tx))).sum()) / max(float((wt * (xx * xx + yy * yy)).sum()), 1e-9)
-            R = F - np.stack([tx - th * yy, ty + th * xx], 1)
-        r = np.linalg.norm(R, axis=1)
-        s_ = 1.4826 * float(np.median(r)) + 0.05
-        wt = np.minimum(1.0, 1.5 * s_ / np.maximum(r, 1e-9))           # big residual (the contact) -> low weight
+    fx, fy = flow[ys, xs, 0], flow[ys, xs, 1]
+    x = xs - (w - 1) / 2.0
+    y = ys - (h - 1) / 2.0
+    tx, ty = float(np.median(fx)), float(np.median(fy))
+    den = float((x * x + y * y).sum())
+    th = float(((x * (fy - ty) - y * (fx - tx))).sum()) / max(den, 1e-9)
     gy, gx = np.mgrid[0:h, 0:w].astype(np.float32)
-    gx = (gx - (w - 1) / 2.0) / w
-    gy = (gy - (h - 1) / 2.0) / h
-    if affine:
-        rig = np.stack([P[0, 0] + P[1, 0] * gx + P[2, 0] * gy, P[0, 1] + P[1, 1] * gx + P[2, 1] * gy], -1)
-    else:
-        gxp, gyp = gx * w, gy * h
-        rig = np.stack([tx - th * gyp, ty + th * gxp], -1)
-    return (flow - rig.astype(np.float32) * m[..., None]).astype(np.float32)
+    gx -= (w - 1) / 2.0
+    gy -= (h - 1) / 2.0
+    rig = np.stack([tx - th * gy, ty + th * gx], -1)
+    return (flow - rig * m[..., None]).astype(np.float32)
 
 
 class DepthEstimator:
