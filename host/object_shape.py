@@ -388,6 +388,25 @@ class ObjectShape:
                 fh.write(f"{p_[0]:.2f} {p_[1]:.2f} {p_[2]:.2f} {n_[0]:.3f} {n_[1]:.3f} {n_[2]:.3f} {w_:.3f} {int(f_)}\n")
         return path
 
+    @staticmethod
+    def _profile_llr(mp_, c_sph, R_sph, min_span=6.0):
+        """log-likelihood ratio cylinder : sphere from the memory points' horizontal radius vs height (about a
+        vertical axis through the fitted centre). None when the memory spans < min_span mm of height."""
+        if mp_ is None or R_sph is None or R_sph <= 1.0:
+            return None
+        P, _, W, _ = mp_
+        z = P[:, 2]
+        if len(P) < 20 or float(np.percentile(z, 90) - np.percentile(z, 10)) < min_span:
+            return None
+        r = np.hypot(P[:, 0] - c_sph[0], P[:, 1] - c_sph[1])
+        rc = float(np.average(r, weights=W))                      # cylinder: r = const
+        e_cyl = float(np.average((r - rc) ** 2, weights=W))
+        zc = float(c_sph[2])
+        rs = np.sqrt(np.maximum(0.0, R_sph ** 2 - (z - zc) ** 2))    # sphere: r = sqrt(R^2 - (z - zc)^2)
+        e_sph = float(np.average((r - rs) ** 2, weights=W))
+        sig2 = 0.8 ** 2                                           # ~0.8 mm per point (gel + kinematics)
+        return 0.5 * (e_sph - e_cyl) / sig2 / max(1.0, len(P) / 50.0)
+
     def reset(self):
         self.est, self.t_last, self.last_pads, self.last_axis, self.said = None, None, None, None, ""
         self.clp = {k: 0.0 for k in ("cylinder", "sphere", "box", "edge", "unknown")}   # class log-posterior
@@ -529,6 +548,8 @@ class ObjectShape:
             # called every pen a sphere)
             s_sph = sres + 0.15
             s_cyl = (cres + 0.15) * (0.7 if cloud_fit["flat"] < 0.08 else 1.0)
+            # (NOT used: a radius-vs-height test - the DG6 pads stay vertical, so they always touch a sphere at
+            # its equator: its radius looks constant over height, like a cylinder's)
             if max(votes["line"], votes["point"]) < 0.3:
                 # NO trustworthy patch (light kisses, contacts at the pad edges): sphere and cylinder both touch
                 # three vertical pads the same way -> do not pretend; the fits' residuals only as weak evidence

@@ -392,6 +392,10 @@ def _wire(cam, items, oc, r_, kind, Ax, Lh, col):
             for j in range(i + 1, 8):
                 if int(np.sum(np.abs(cub[i] - cub[j]) > 1e-9)) == 1:
                     items.append((float(cd[i] + cd[j]) / 2, 1, (cq[i], cq[j]), col, 1))
+    elif kind == "unknown":                                   # shape not known: only its measured width, a ring
+        q, d = cam.proj(oc + r_ * (np.cos(t)[:, None] * np.eye(3)[0] + np.sin(t)[:, None] * np.eye(3)[1]))
+        for i in range(0, len(t) - 1, 2):                     # dashed
+            items.append((float(d[i]), 1, (q[i], q[i + 1]), AMBER, 1))
     else:
         for e1, e2 in ((np.eye(3)[0], np.eye(3)[1]), (np.eye(3)[0], np.eye(3)[2]), (np.eye(3)[1], np.eye(3)[2])):
             q, d = cam.proj(oc + r_ * (np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2))
@@ -686,6 +690,8 @@ def draw_hand3d(img, S, x0, y0, w, h, yaw=-62.0, pitch=22.0, zoom=1.0, pan=(0.0,
                 for j_ in range(i_ + 1, 8):
                     if int(np.sum(np.abs(cub[i_] - cub[j_]) > 1e-9)) == 1:
                         items.append((float(cd[i_] + cd[j_]) / 2, 1, (cq[i_], cq[j_]), ocol, 2))
+        elif kind_ == "unknown":                              # not known: a dashed ring of the measured width
+            _wire(cam, items, oc, r_, "unknown", None, 0.0, AMBER)
         else:
             items.append((float(od), 2, op, ocol, (max(4.0, r_ * cam.s), 0.45)))
         for q_ in ([] if cloud else SH.get("cloud") or []):                      # the gel surfaces as 3-D points (per finger colour)
