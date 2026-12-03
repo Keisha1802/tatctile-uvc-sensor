@@ -125,8 +125,15 @@ def local_shape(g, pad_w, pad_h, min_depth=0.06):
     # CUT patch: it runs into the pad's border (the object touches the pad edge / beyond it) -> its shape,
     # direction and curvature describe the border, not the object (it still adds 3-D surface points)
     # (a line ACROSS the whole pad touches two opposite borders: that is a long object, not a cut)
-    tb, bb, lb, rb = bool(m[0, :].any()), bool(m[-1, :].any()), bool(m[:, 0].any()), bool(m[:, -1].any())
-    cut = (tb != bb) or (lb != rb)
+    # a long line CROSSING the pad (in at one border, out at another) is the object's axis, not a cut;
+    # touching only ONE border (an end / a corner) or a short patch at the borders is cut
+    tb, bb, lb, rb = bool(m[:2, :].any()), bool(m[-2:, :].any()), bool(m[:, :2].any()), bool(m[:, -2:].any())
+    sides = int(tb) + int(bb) + int(lb) + int(rb)
+    th_r = math.radians(theta)                           # a sliver lying ALONG a border = the pad's edge
+    along = ((max(float(m[0].mean()), float(m[-1].mean())) > 0.35 and abs(math.cos(th_r)) > 0.8)
+             or (max(float(m[:, 0].mean()), float(m[:, -1].mean())) > 0.35 and abs(math.sin(th_r)) > 0.8))
+    short = 4.0 * math.sqrt(l1) < 0.5 * min(pad_w, pad_h)  # a crossing line is long; a corner bit is not
+    cut = sides == 1 or (sides >= 2 and (elong < 2.0 or short)) or along
     flat_top = float((Z >= 0.85 * peak).sum()) / n        # a flat face presses a plateau
     # half width across the patch (minor axis, 2 sigma ~ the edge of a parabolic profile)
     a_minor = 2.0 * math.sqrt(l2)

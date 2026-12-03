@@ -141,6 +141,14 @@ Options:
                      readings when the fingers stand as in the CAD file (servo -> crank 1:1). Default: from the
                      taught MAX CLOSED limit = the 3 pads touching (crank +49 deg from the CAD pose); without a
                      limit the OPEN pose. --no-cad = the old schematic hand.
+  CAMERA ON PAD (cam_orient.py, Bayesian): how each camera image lies on its pad (turned 90 deg? mirrored?) is
+                     INFERRED from the grasps: 4 hypotheses per camera, the likelihood = how well ONE object axis
+                     explains every whole contact patch (its direction must lie in the pad plane with the axis,
+                     the axis tangent to the pad, the surface normals from the depth gradients perpendicular to it);
+                     the posterior accumulates over grasps of elongated objects (pens, bars) - [ORIENT] lines.
+                     Decided cameras get their gel maps turned into the pad frame for the twin, tilt and shape.
+                     Saved in grasp_logs/cam_orient.json; --orient-reset starts over. (The 90 deg question is
+                     answered by any pen in the circular grip; a mirror only by lines that run obliquely.)
                      twin_viewer.py shows / records / replays it anywhere, also from a grasp CSV log.
                      --twin-layout=90,210,330 (angle of ID1,2,3 around the palm), --twin-rot-sign=-1,-1,-1 --twin-rot-scale=1,1,1 (hand deg per servo deg)
   --mounted          the object is FIXED (wall / table mount): touching fingers wait at a light touch
@@ -342,6 +350,7 @@ from load_estimator import LoadEstimator, LoadGrip
 from object_tilt import ObjectTilt
 from object_shape import ObjectShape, Geom as ShapeGeom
 from hand_model import HandModel, PALM_Z, PAD_W as CAD_PAD_W, PAD_H as CAD_PAD_H
+from cam_orient import CamOrientBayes, to_pad as cam_to_pad
 
 N = fw.N
 LIM = np.array([l - 2 for l in fw.LIMIT_DEG], float)
@@ -3470,6 +3479,11 @@ def main():
              + "  ".join(f"ID{k_} {v_:+.1f}" for k_, v_ in sorted(HM.cad_servo.items()))
              + "  (--cad-servo=ID1,ID2,ID3 to correct)")
     st["shapeobj"] = ObjectShape(SG, log=note)
+    # BAYESIAN camera-on-pad orientation (cam_orient.py): inferred from the grasps, used for every gel map
+    co_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "cam_orient.json")
+    if "--orient-reset" in args and os.path.exists(co_path):
+        os.remove(co_path)
+    st["orient"] = CamOrientBayes(co_path, log=note)
     known_mm = opt(args, "known-mm", 0.0)
     tmap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs", "tilt_map.json")
     if "--tilt-relearn" in args and os.path.exists(tmap_path):
@@ -4177,8 +4191,36 @@ def main():
                 if f_.get("flex_deg") is not None:
                     f_["phi_deg"] = round(SO.G.phi(f_["id"], f_["flex_deg"]), 2)
                     f_["len"] = round(SO.G.finger_l * u_tw + 0.187, 4)
+        # CAMERA-ON-PAD ORIENTATION (Bayesian): every frame with whole contacts on >= 2 pads is evidence
+        CB = st["orient"]
+        if SO.G.model is not None and st["mode"] in ("GRASP", "HOLD", "ACTIVE"):
+            ev_ = []
+            for f_ in TS["fingers"]:
+                g_ = next((g for g in fingers if g["id"] == f_["id"]), None)
+                gl_ = g_.get("grid_last") if g_ else None
+                if (f_.get("cad") and g_ and g_["contact"] and g_["fresh"] and gl_ and not g_.get("offpad")
+                        and time.monotonic() - gl_[1] < 1.0):
+                    gd_ = twin_view.decode_grid(gl_[0])
+                    if gd_ is not None:
+                        _, n_, u_, v_ = f_["cad"]["pad"]
+                        ev_.append(dict(id=f_["id"], grid=gd_, n=n_, u=u_, v=v_,
+                                        cell_mm=0.5 * (SO.G.pad_w / gd_.shape[1] + SO.G.pad_h / gd_.shape[0])))
+            if len(ev_) >= 2:
+                CB.update(ev_)
+        cmap = CB.map() if SO.G.model is not None else {}
+
+        def to_pad_(fid, gd):                            # an image-frame gel map -> the pad frame
+            return cam_to_pad(gd, cmap[fid]) if (gd is not None and fid in cmap) else gd
+        if cmap:                                         # the twin shows the gel maps the right way round
+            for f_ in TS["fingers"]:
+                if f_["id"] in cmap and f_.get("grid"):
+                    gd_ = twin_view.decode_grid(f_["grid"])
+                    if gd_ is not None:
+                        f_["grid"] = twin_view.encode_grid(to_pad_(f_["id"], gd_))
         # OBJECT TILT (object_tilt.py): long axis of every touching pad's contact patch vs. its zero
         TO = st["tiltobj"]
+        for fid_ in cmap:                                # these cameras' maps are in the pad frame already
+            TO.map[fid_] = (1.0, 0.0)
         grids_ = {}
         for g in fingers:
             gl_ = g.get("grid_last")
@@ -4187,7 +4229,7 @@ def main():
                      and abs(float(m_.get("cx", 0.0))) <= 0.5 and abs(float(m_.get("cy", 0.0))) <= 0.5)
             # (log 18 Nov 17:20: ID1 at its pad edge / load-limited -> its cut-off patch swung the tilt 60 deg)
             if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 1.0 and good_:
-                grids_[g["id"]] = twin_view.decode_grid(gl_[0])
+                grids_[g["id"]] = to_pad_(g["id"], twin_view.decode_grid(gl_[0]))
         if grids_:
             st["tiltinfo"] = TO.update(now, grids_, TS)          # all pads fused in ONE 3-D hand frame
             if st["mode"] == "HOLD" and not TO.zero and not st.get("tilt_auto"):
@@ -4200,12 +4242,12 @@ def main():
         for g in fingers:                                    # every touching pad's gel map (shape + size)
             gl_ = g.get("grid_last")
             if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 1.0 and not g.get("offpad"):
-                gall_[g["id"]] = twin_view.decode_grid(gl_[0])
+                gall_[g["id"]] = to_pad_(g["id"], twin_view.decode_grid(gl_[0]))
         ti_ = st["tiltinfo"]
         # the CAD pads are fed to the tilt fusion too (it reads f["cad"]); the shape uses its own patch axes
         # + the camera-on-pad map the tilt learned
         TS["shape"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") and SO.G.model is None else None,
-                                theta_map=st["tiltobj"].map)
+                                theta_map=st["tiltobj"].map)       # (identity for the Bayes-mapped cameras)
         ann_ = SO.announce(st["mode"])
         if ann_:
             note(ann_)
