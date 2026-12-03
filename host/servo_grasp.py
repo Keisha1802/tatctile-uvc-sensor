@@ -295,6 +295,10 @@ Options:
   --contact-load=NM  load that counts as contact with --no-tactile (default 0.6)
   --no-log           do not write host/grasp_logs/grasp_<time>.csv (default: log every loop pass)
   --object=NAME      object name written in every row and in episodes.csv (for ML datasets)
+  TOUCH MEMORY (object_library.py): key l = which object is in the hand (off / ball / cylinder / box / valve;
+                     --teach=a,b,c for other names). Every grasp that reaches HOLD is remembered under it
+                     (grasp_logs/object_library.json); every grasp is compared with what was taught -> in HOLD
+                     'NAME (felt like it)'. Teach several objects in ONE run: l, grasp, release, ... l, next object
   GRIP TYPES in the GUI: a button row 'GRIP normal | parallel1 | ...' = every pose set found (servo_grasp.json
                      + servo_grasp_<name>.json with open + closed). Click one (or key p = next) while the hand
                      is open: its poses load and the hand moves to its open pose (rotations included); then g.
@@ -3500,14 +3504,19 @@ def main():
              + "  ".join(f"ID{k_} {v_:+.1f}" for k_, v_ in sorted(HM.cad_servo.items()))
              + "  (--cad-servo=ID1,ID2,ID3 to correct)")
     st["shapeobj"] = ObjectShape(SG, log=note)
+    # ONE-GO TEACHING: key l cycles the object in the hand (--teach=ball,cylinder,valve; '' = off), every grasp
+    # that reaches HOLD is remembered under it and recognised from then on - no restart per object
+    teach_names = [n_.strip() for n_ in str(opt(args, "teach", "ball,cylinder,box,valve", str)).split(",") if n_.strip()]
+    teach_names = [""] + teach_names
     # TOUCH MEMORY (object_library.py): grasps with --object=NAME teach, every grasp is compared with them
     st["shapeobj"].library = TouchLibrary(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs",
                                                        "object_library.json"), log=note)
 
     def _save_recon(so):                                 # every grasp's tactile reconstruction -> a PLY file
         sig_ = so.signature()                            # teach the touch memory with a named object
-        if sig_ and obj_name:
-            so.library.add(obj_name, sig_)
+        name_ = st.get("teach") or obj_name              # key l (in the GUI) or --object=NAME
+        if sig_ and name_:
+            so.library.add(name_, sig_)
         d_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs")
         os.makedirs(d_, exist_ok=True)
         pth = so.save_memory(os.path.join(d_, time.strftime("recon_%Y%m%d_%H%M%S.ply")))
@@ -4426,6 +4435,12 @@ def main():
                     note(f"[SHAPE] sample: a {known_mm:.1f} mm cylinder is held now")
             else:
                 note("[SHAPE] calibrate: start with --known-mm=DIAMETER, grasp that cylinder, press y in HOLD")
+        elif k == ord("l"):                                          # TEACH: which object is in the hand
+            L_ = teach_names
+            st["teach"] = L_[(L_.index(st.get("teach", "")) + 1) % len(L_)] if st.get("teach", "") in L_ else L_[0]
+            note(f"[TOUCH] teaching: {st['teach'] or 'off (recognise only)'}  (l = next: "
+                 + " / ".join(n_ or "off" for n_ in L_) + ")")
+            st["msg"] = f"teach: {st['teach'] or 'off'} (l = next)"
         elif k == ord("k"):                                          # object tilt: this is straight
             st["tilt_auto"] = st["tiltobj"].zero_now("key k")
         elif k == ord("p"):                                          # next grip type (pose set)
