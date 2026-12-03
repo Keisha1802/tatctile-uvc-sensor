@@ -1,39 +1,40 @@
-"""CONTACT MODEL: cylinder vs sphere vs box from PHYSICAL inputs, per pad:
+"""CONTACT MODEL: cylinder vs sphere vs box from the SHAPE OF THE GEL IMPRINT (differential geometry), per pad.
 
-  R  object radius      from the finger joint encoders + the CAD linkage (where the pads stopped)
-  d  indentation (mm)   the gel's peak depth
-  patch length / width  the gel contact patch (second moments of the depth map, mm)
+The gel takes the object's surface shape where it presses. Near the deepest point the imprint is a quadric
 
-A rigid object pressed d into the flat gel makes a contact patch whose WIDTH follows from R and d (contact
-mechanics: a sphere makes a disc of radius a ~ sqrt(c R d), a cylinder a strip of half-width b ~ sqrt(c R d),
-c ~ 1 (elastic, Hertz; also what the 30 %-of-peak patch outline measures) .. 2 (geometric overlap)). What differs is the LENGTH:
-  sphere    length ~ width ~ w(R, d)                         (a round spot)
-  cylinder  length = the part of the cylinder on the pad      (a strip, >> w, up to the pad size)
-  box face  length AND width >> w                             (the face covers >= ~60 % of the pad)
-So the patch is compared with the spot a sphere of the MEASURED radius would make at the MEASURED depth -
-not with a fixed elongation threshold. A patch cut by the pad border is a lower bound of its true size
-(it can only make it look smaller), it is not thrown away.
+    depth(x, y) ~ d0 + g.(x, y) + 1/2 [x y] H [x y]^T          (H = Hessian = the object's curvature)
 
-Log-likelihoods per class (log-normal errors, sd ~0.35 = +-40 %), summed over the pads; the caller fuses them
-over time (Bayes). Returns the features too, for the log."""
+and the two PRINCIPAL CURVATURES (eigenvalues of H) say what touches:
+    sphere    both curved the same          k_small / k_big = rho ~ 1     (a dome)
+    cylinder  curved across, straight along rho ~ 0                     (a ridge)
+    box face  flat in both                  |H| ~ 0, plateau            (a mesa)
+
+rho is a RATIO: independent of the depth calibration (the density depth is only approximately mm, +-30 %),
+of how hard the finger presses and of the object size. The patch outline is a second, independent cue:
+    sphere round spot (aspect ~1), cylinder strip (aspect >= ~2.2, or running off the pad), box: a plateau
+    (mean / peak depth inside the patch high) covering much of the pad.
+The object's SIZE comes from the finger joint encoders + CAD linkage (object_shape), not from here.
+
+Earlier version (4 Dec 03:05) compared the patch with the absolute spot size a sphere makes at the measured
+depth (Hertz). Real imprints are much larger than that predicts (soft gel, the depth reads ~0.1 mm): a ball's
+round blob was called a box. Only scale-free quantities are used now."""
 import math
 
 import numpy as np
 
-BLUR_MM = 1.5          # the depth map is blurred (Gaussian density + guided filter): a point grows ~this much
-
 
 def patch_size(g, cell_w, cell_h, rel=0.3, d_min=0.03):
-    """depth map (rows x cols, mm) -> dict(len, wid (mm, full extents), d (peak mm), area_mm2, theta,
-    touches (pad border touched along the long axis)) or None"""
+    """depth map (rows x cols, mm) -> patch features or None:
+    len / wid (mm), aspect, d (peak), area_frac, flat (mean / peak inside the patch), touches (runs into the pad
+    border along its long axis), rho (principal curvature ratio), kbig (larger |curvature|, 1/mm), ok_curv"""
     g = np.asarray(g, np.float32)
     if g.size == 0:
         return None
     peak = float(g.max())
-    if peak < 0.05:
+    if peak < 0.04:
         return None
     m = g >= max(rel * peak, d_min)
-    if int(m.sum()) < 3:
+    if int(m.sum()) < 4:
         return None
     rows, cols = g.shape
     ys, xs = np.nonzero(m)
@@ -49,41 +50,59 @@ def patch_size(g, cell_w, cell_h, rel=0.3, d_min=0.03):
     disc = math.sqrt(max(0.0, tr * tr / 4.0 - det))
     l1, l2 = tr / 2.0 + disc, max(1e-9, tr / 2.0 - disc)
     th = 0.5 * math.atan2(2 * cxy, cxx - cyy)
-    # full extent of a uniform strip = sqrt(12) x its std; of a disc 4 x std: use 3.6
     L, W = 3.6 * math.sqrt(l1), 3.6 * math.sqrt(l2)
-    # the long axis runs into the pad border? (then L is only a lower bound)
     on_border = (m[0].any() or m[-1].any()) if abs(math.sin(th)) > 0.7 else (m[:, 0].any() or m[:, -1].any())
-    return dict(len=L, wid=W, d=peak, area=float(m.sum()) * cell_w * cell_h, theta=math.degrees(th),
-                touches=bool(on_border), cx=mx, cy=my)
+    P = dict(len=L, wid=W, aspect=L / max(W, 1e-6), d=peak, area_frac=float(m.mean()),
+             flat=float(g[m].mean()) / peak, touches=bool(on_border), theta=math.degrees(th), cx=mx, cy=my,
+             rho=None, kbig=None, bend=None, ok_curv=False)
+    # PRINCIPAL CURVATURES: weighted least-squares quadric over the patch (cells >= rel x peak)
+    if len(xs) >= 8:
+        x, y = X - mx, Y - my
+        A = np.stack([np.ones_like(x), x, y, 0.5 * x * x, x * y, 0.5 * y * y], 1)
+        z = g[ys, xs].astype(np.float64)
+        wt = np.sqrt(z / peak)
+        try:
+            c, *_ = np.linalg.lstsq(A * wt[:, None], z * wt, rcond=None)
+            H = np.array([[c[3], c[4]], [c[4], c[5]]])
+            ev = np.linalg.eigvalsh(H)
+            k = np.sort(np.abs(ev))[::-1]                 # |k_big|, |k_small|
+            # a valid imprint is a dome / ridge: curvature negative (depth falls away from the peak)
+            if ev.min() < 0 and k[0] > 1e-6:
+                small = abs(ev.max()) if ev.max() < 0 else 0.0   # a positive 2nd eigenvalue = saddle -> ridge
+                # BEND: how far the imprint falls from its peak to the patch edge along its curved direction,
+                # relative to its depth (scale free): dome / ridge ~0.5-1, flat plateau ~0
+                bend = float(k[0]) * (0.5 * W) ** 2 / (2.0 * peak)
+                P.update(rho=float(small / k[0]), kbig=float(k[0]), bend=bend, ok_curv=True)
+        except np.linalg.LinAlgError:
+            pass
+    return P
 
 
-def spot_width(R, d, c=1.0):
-    """diameter of the contact a sphere of radius R makes at indentation d (+ the map's blur)"""
-    return 2.0 * math.sqrt(max(1e-6, c * R * d)) + BLUR_MM
-
-
-def patch_ll(P, R, pad_w, pad_h, sd=0.35):
-    """one pad's patch (patch_size) + object radius R (mm) -> {class: log-likelihood}"""
-    if P is None or R is None or R <= 1.0:
+def patch_ll(P, R=None, pad_w=25.0, pad_h=32.0):
+    """one pad's patch features -> {class: log-likelihood}. R (mm, from the fingers) only makes a box face
+    (no curvature at all) distinguishable from a very large sphere / cylinder; it is optional."""
+    if P is None:
         return None
-    w0 = spot_width(R, P["d"])
-    L, W = max(P["len"], 0.5), max(P["wid"], 0.5)
-    pad_max = math.hypot(pad_w, pad_h) if P["touches"] else max(pad_w, pad_h)
-    rl = math.log(L / w0)                               # how much LONGER than a sphere's spot
-    rw = math.log(W / w0)                               # how much WIDER than a sphere's spot
-    ll = {}
-    # sphere: a round spot of the predicted size
-    ll["sphere"] = -0.5 * (rl / sd) ** 2 - 0.5 * (rw / sd) ** 2
-    # cylinder: the width of the spot, a length between ~2.5 x the spot and the pad (a cut strip: at least)
-    lo = math.log(2.5)
-    hi = math.log(max(2.6, pad_max / w0))
-    dl = 0.0 if lo <= rl <= hi else (lo - rl if rl < lo else rl - hi)
-    if P["touches"] and rl > lo:
-        dl = 0.0                                         # running off the pad: longer than seen, fine
-    ll["cylinder"] = -0.5 * (dl / sd) ** 2 - 0.5 * (rw / sd) ** 2
-    # box face: wide in BOTH directions, in absolute size (>= ~60 % of the pad), whatever R says
-    big = max(1.0, 0.6 * min(pad_w, pad_h))
-    dw = max(0.0, math.log(big / W))
-    dlb = max(0.0, math.log(big / L))
-    ll["box"] = -0.5 * (dw / sd) ** 2 - 0.5 * (dlb / sd) ** 2
+    ll = {"sphere": 0.0, "cylinder": 0.0, "box": 0.0}
+    la = math.log(max(P["aspect"], 1.0))
+    # 1 OUTLINE: round spot vs strip (a strip running off the pad is at least as long as seen)
+    ll["sphere"] += -0.5 * (la / 0.35) ** 2
+    short = max(0.0, math.log(2.2) - la)
+    if P["touches"] and la > math.log(1.6):
+        short = 0.0
+    ll["cylinder"] += -0.5 * (short / 0.35) ** 2
+    # 2 CURVATURE RATIO (scale free): dome 1, ridge 0
+    if P["ok_curv"]:
+        r = P["rho"]
+        ll["sphere"] += -0.5 * ((r - 1.0) / 0.3) ** 2
+        ll["cylinder"] += -0.5 * (r / 0.3) ** 2
+        ll["box"] += -0.5 * (min(r, 1.0 - r) / 0.5) ** 2      # a plateau's fitted ratio is arbitrary: weak
+    # 3 PLATEAU: a flat face presses the gel evenly (little bend) over a large part of the pad
+    bend = P.get("bend")
+    if bend is None:
+        bend = 0.0 if P["flat"] > 0.75 else 0.6           # no curvature fit: the mean / peak says it
+    ll["box"] += -0.5 * (max(0.0, bend - 0.2) / 0.12) ** 2 - 0.5 * (max(0.0, 0.30 - P["area_frac"]) / 0.1) ** 2
+    curved = max(0.0, 0.3 - bend)                         # a dome / ridge bends
+    ll["sphere"] += -0.5 * (curved / 0.12) ** 2
+    ll["cylinder"] += -0.5 * (curved / 0.12) ** 2
     return ll

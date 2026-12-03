@@ -676,10 +676,11 @@ class ObjectShape:
         else:
             ll[shape] += 0.6 * q_tot
         self._llr, self._weak = None, False
-        # CONTACT MODEL (contact_model.py): each pad's patch vs the spot a sphere of the MEASURED radius makes
-        # at the MEASURED depth -> cylinder / sphere / box log-likelihoods (the main shape evidence)
+        # CONTACT MODEL (contact_model.py): each pad's imprint - principal curvature ratio (dome 1 / ridge 0),
+        # outline (spot / strip), plateau -> cylinder / sphere / box log-likelihoods (the main shape evidence)
         R_cm = R_p if R_p is not None else (self.est or {}).get("r_mm") or 25.0
         cm_txt = []
+        cm_n = 0
         for p in pads:
             g_ = grids.get(p["id"])
             if g_ is None:
@@ -689,13 +690,17 @@ class ObjectShape:
             lc = patch_ll(Pc, R_cm, self.G.pad_w, self.G.pad_h)
             if lc is None:
                 continue
+            m_ = max(lc.values())                        # relative: the best class of this pad = 0
             for k_, v_ in lc.items():
-                ll[k_] += 0.3 * max(v_, -12.0)
-            cm_txt.append(f"ID{p['id']} {Pc['len']:.0f}x{Pc['wid']:.0f}mm d{Pc['d']:.2f}")
+                ll[k_] += 0.3 * max(v_ - m_, -12.0)
+            ll["unknown"] += 0.3 * -2.0                  # a clear imprint makes 'can't tell' less likely
+            cm_n += 1
+            cm_txt.append(f"ID{p['id']} {Pc['len']:.0f}x{Pc['wid']:.0f}mm"
+                          + (f" k{Pc['rho']:.2f}" if Pc.get("rho") is not None else "") + f" flat{Pc['flat']:.2f}")
         # grasp cues: their TOTAL log-likelihood is the steady state of the decaying sum (x (1 - 0.93))
         cue_ll, cue_info = self.cues.evidence()
         if cm_txt:
-            cue_info = dict(cue_info, patch=" ".join(cm_txt) + f" (R {R_cm:.0f})")
+            cue_info = dict(cue_info, patch=" ".join(cm_txt) + " (k: dome 1 / ridge 0)")
         for k_, v_ in cue_ll.items():
             ll[k_] += 0.07 * v_
         for k in self.clp:
@@ -709,9 +714,10 @@ class ObjectShape:
             self.rcls[shape] = R if shape not in self.rcls else (1 - a) * self.rcls[shape] + a * R
             self.rcls["unknown"] = R if "unknown" not in self.rcls else (1 - a) * self.rcls["unknown"] + a * R
         e = self.est
-        shown = e["shape"] if e else shape
         best_ = max(pc_, key=pc_.get)
-        if best_ != shown and pc_[best_] >= 0.8:
+        shown = e["shape"] if e else best_               # (the first frame: the posterior's best, not the frame's)
+        # switch when another class is >= 80 % likely, or the shown one has lost its support (< 30 %)
+        if best_ != shown and (pc_[best_] >= 0.8 or (pc_.get(shown, 0.0) < 0.3 and pc_[best_] >= 0.45)):
             shown = best_
         if e is None or self.rcls.get(shown) is None:
             self.est = dict(shape=shown, r_mm=self.rcls.get(shown, R), conf=conf, n=1)
