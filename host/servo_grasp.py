@@ -1430,19 +1430,6 @@ def main():
         if abs(g["load"]) > 0.4 * grip_load and g["u"] > g["u_ll"] - 6.0 * rate:
             g["u"] = max(g["u_ll"] - 6.0 * rate, g["u"] - 2.0 * rate * dt)
 
-    def force_v(g):
-        """FORCE HOLD of a finger that touches the object WITH its gel but whose gel stays shallow (stiff
-        object / contact near the pad edge): the depth target cannot be reached, so the grip is held on the
-        servo LOAD instead - kept at --loadlimit x --grip-load (never above the force guard). Without it the
-        finger just stopped and the grip went slack (log 4 Dec: HOLD loads 0.21-0.44 Nm, 'not firm')."""
-        tgt = min(ll_frac * grip_load, 0.85 * grip_load)
-        L = abs(g["load"])
-        if L < 0.85 * tgt:
-            return hold_v                                # too light: close slowly
-        if L > 1.1 * tgt:
-            return -0.5 * hold_v                         # too hard: give a little
-        return 0.0
-
     def on_object(g):
         """Pressing on the object: with its pad, or (load-limited) with the finger beside the pad."""
         return (g["phase"] == "squeeze" and g["contact"]) or bool(g.get("loadlim"))
@@ -3837,10 +3824,7 @@ def main():
                                     Hd["u"][fg["id"]] = u_h = min(u_h, fg["u"])
                                 tgt_d = Hd["d"].get(fg["id"], fg["d_hat"]) * (1.0 + (st.get("tg") or {}).get("need", 0.0))
                                 h_cap = min(0.85 * grip_load, mt_load) if mounted else 0.85 * grip_load
-                                if fg.get("loadlim"):
-                                    # gel too shallow for its depth target: keep the grip on the servo load
-                                    fg["u"] = float(np.clip(fg["u"] + force_v(fg) * rate * dt, 0, fg["u_adv"]))
-                                elif fg["d_hat"] < tgt_d - 0.01 and abs(fg["load"]) < h_cap:
+                                if fg["d_hat"] < tgt_d - 0.01 and abs(fg["load"]) < h_cap and not fg.get("loadlim"):
                                     fg["u"] = min(fg["u_adv"], fg["u"] + hold_v * rate * dt)       # grip harder
                                 elif fg["u"] > u_h and fg["d_hat"] > tgt_d + 0.02:
                                     fg["u"] = max(u_h, fg["u"] - 0.5 * hold_v * rate * dt)  # back to the hold
@@ -3990,9 +3974,7 @@ def main():
                                 else:
                                     v = pid_step(fg) if independent else coord_v(fg, now)
                                 if fg.get("loadlim"):
-                                    # on the object with its gel but shallow: hold the LOAD (firm grip);
-                                    # truly off its pad is handled above (offpad_relax)
-                                    v = force_v(fg) if fg["contact"] else min(v, 0.0)
+                                    v = min(v, 0.0)              # pressing off its pad: never closes further
                                 # a finger its SENSOR confirms on the object may use the --advance range
                                 # (grip + centring); force guard / load stop still apply
                                 fg["u"] = float(np.clip(fg["u"] + v * rate * dt, 0,
