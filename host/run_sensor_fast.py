@@ -1495,8 +1495,6 @@ def _depth_worker(in_q, out_q, cfg, cw, ch, flow_method, refine_on=True, n_threa
             continue
         t0 = time.perf_counter()
         flow, wmask = frame_msg[2], frame_msg[3]
-        if getattr(cfg, "depth_rigid_remove", True):
-            flow = dp.remove_rigid(flow, None if wmask is None else wmask.astype(np.float32))
         depth = dest.compute(flow)               # same steps as deltact_plus TactileSensor
         if wmask is not None:
             depth = depth * wmask.astype(np.float32)
