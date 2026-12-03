@@ -4276,14 +4276,15 @@ def main():
         gall_ = {}
         for g in (fingers if perc else []):                  # every touching pad's gel map (shape + size)
             gl_ = g.get("grid_last")
-            if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 1.0 and not g.get("offpad"):
+            if g["contact"] and g["fresh"] and gl_ and time.monotonic() - gl_[1] < 0.5 and not g.get("offpad"):
                 gall_[g["id"]] = to_pad_(g["id"], twin_view.decode_grid(gl_[0]))
         ti_ = st["tiltinfo"]
         # the CAD pads are fed to the tilt fusion too (it reads f["cad"]); the shape uses its own patch axes
         # + the camera-on-pad map the tilt learned
         if perc:
             st["shapeinfo"] = SO.update(now, TS, gall_, ti_.get("axis") if ti_.get("valid") and SO.G.model is None else None,
-                                        theta_map=st["tiltobj"].map)   # (identity for the Bayes-mapped cameras)
+                                        theta_map=st["tiltobj"].map,
+                                        learn=st["mode"] in ("GRASP", "HOLD"))   # no memory while opening / released   # (identity for the Bayes-mapped cameras)
         TS["shape"] = st.get("shapeinfo") or {}
         ann_ = SO.announce(st["mode"])
         if ann_:

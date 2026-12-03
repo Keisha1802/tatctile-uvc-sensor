@@ -440,6 +440,8 @@ class ObjectShape:
         # (sum of points / normals / weights per voxel) -> the object surface reconstructs while it is held
         self.mem = {}                                    # voxel -> [p_sum(3), n_sum(3), w_sum, count, fid, t_last]
         self._pad_last = {}                              # finger id -> pad centre at the last carving
+        self._pad_prev = {}                              # finger id -> pad centre in the previous frame
+        self._carve_err = False
         self.carved = 0
 
     def _pads3d(self, pads):
@@ -464,7 +466,7 @@ class ObjectShape:
             av = -av
         return av, au, n_
 
-    def update(self, now, S, grids, tilt_axis=None, keep_s=1.5, theta_map=None):
+    def update(self, now, S, grids, tilt_axis=None, keep_s=1.5, theta_map=None, learn=True):
         """theta_map = {finger id: (sign, offset deg)}: how each camera image lies on its pad (object_tilt's
         learned map) - applied to the patch directions."""
         theta_map = theta_map or {}
@@ -542,20 +544,29 @@ class ObjectShape:
         # THE GEL SURFACES AS ONE 3-D POINT CLOUD (all cells of all touching pads, kept for keep_s while the
         # grasp goes on: contacts accumulate as the fingers close / the pads move)
         for p in pads:
-            # every pad (touching or not) carves the space it sweeps through out of the memory
+            # the pad's motion along its normal since the last frame: > 0 = closing, < 0 = OPENING
+            opening = False
             try:
-                c0_, fa_, n_, u_ = self.G.pad(p["id"], p["servo"], p["th"], p["rot"])
+                c0_, fa_, n_, u_ = (np.asarray(a_, float) for a_ in self.G.pad(p["id"], p["servo"], p["th"], p["rot"]))
+                prev_ = self._pad_prev.get(p["id"])
+                self._pad_prev[p["id"]] = c0_
+                opening = prev_ is not None and float((c0_ - prev_) @ n_) < -0.15
                 g_ = grids.get(p["id"])
-                self.carved += self._mem_carve(p["id"], np.asarray(c0_, float), np.asarray(fa_, float),
-                                               np.asarray(n_, float), np.asarray(u_, float),
+                # the space the pad sweeps through (closing) is carved out of the memory
+                self.carved += self._mem_carve(p["id"], c0_, fa_, n_, u_,
                                                float(np.max(g_)) if g_ is not None and np.size(g_) else 0.0)
-            except (KeyError, TypeError, ValueError):
-                pass
+            except (KeyError, TypeError, ValueError, AttributeError) as e_:
+                if not self._carve_err:
+                    self._carve_err = True
+                    self.log(f"[SHAPE] memory carving off: {e_}")
             pc_ = pad_cloud(self.G, p, grids.get(p["id"]), S.get("pad_map") or "")
             if pc_ is not None:                          # a cut patch (pad edge): its gradients are the edge's
                 w_ = pc_[2] * (0.25 if (p["loc"] or {}).get("cut") else 1.0)
                 self.cloud.append((now, pc_[0], pc_[1], w_, p["id"]))
-                self._mem_add(now, pc_[0], pc_[1], w_, p["id"])
+                # MEMORY only while gripping with the pad still / closing: while it OPENS (release, regrasp) the
+                # gel still reads the old press for a moment and would leave a trail outwards
+                if learn and not opening:
+                    self._mem_add(now, pc_[0], pc_[1], w_, p["id"])
         self.cloud = [c_ for c_ in self.cloud if now - c_[0] <= keep_s][-60:]
         cloud_fit = None
         mp_ = self._mp = self.mem_points()               # fit on the WHOLE grasp's memory, not just the last frames
