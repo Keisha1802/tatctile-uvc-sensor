@@ -52,6 +52,8 @@ import os
 
 import numpy as np
 
+from grasp_cues import GraspCues
+
 CALIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "object_shape_calib.json")
 PHI_OPEN, PHI_CLOSED = -25.0, 35.0          # deg from vertical (+ = inwards) at the taught open / closed pose
 
@@ -439,6 +441,7 @@ class ObjectShape:
         # TACTILE MEMORY of the whole grasp: every gel point ever felt, in the hand frame, merged in 1 mm voxels
         # (sum of points / normals / weights per voxel) -> the object surface reconstructs while it is held
         self.mem = {}                                    # voxel -> [p_sum(3), n_sum(3), w_sum, count, fid, t_last]
+        self.cues = GraspCues()
         self._pad_last = {}                              # finger id -> pad centre at the last carving
         self._pad_prev = {}                              # finger id -> pad centre in the previous frame
         self._carve_err = False
@@ -486,7 +489,9 @@ class ObjectShape:
             cy_mm = float(np.clip(f.get("cy") or 0.0, -1, 1)) * self.G.pad_h / 2.0
             pads.append(dict(id=f["id"], servo=float(f["flex_deg"]), th=float(layout[k % len(layout)]),
                              rot=float(f.get("rot_deg") or 0.0), cx_mm=cx_mm, cy_mm=-cy_mm,
-                             depth=float(f.get("depth") or 0.0), loc=loc))
+                             depth=float(f.get("depth") or 0.0), loc=loc, area=float(f.get("area") or 0.0),
+                             load=float(f.get("load") or 0.0), closed=float(f.get("closed") or 0.0),
+                             offpad=bool(f.get("offpad"))))
         if not pads:
             if self.est is not None and self.t_last is not None and now - self.t_last > 0.6:
                 if self.on_release:                      # the grasp is over: keep its reconstruction
@@ -497,6 +502,9 @@ class ObjectShape:
                 self.reset()
             return self.out()
         self.t_last = now
+        # GRASP CUES (finger positions + PID contact growth + contact place on each pad + grip type)
+        if learn:
+            self.cues.add(now, [p for p in pads if not p.get("offpad")], self.G, S.get("grip"))
         P, N = self._pads3d(pads)
         locs = [p["loc"] for p in pads if p["loc"] and not p["loc"].get("cut")]   # whole patches only
         votes = {"line": 0.0, "point": 0.0, "flat": 0.0}
@@ -667,6 +675,10 @@ class ObjectShape:
         else:
             ll[shape] += 0.6 * q_tot
         self._llr, self._weak = None, False
+        # grasp cues: their TOTAL log-likelihood is the steady state of the decaying sum (x (1 - 0.93))
+        cue_ll, cue_info = self.cues.evidence()
+        for k_, v_ in cue_ll.items():
+            ll[k_] += 0.07 * v_
         for k in self.clp:
             self.clp[k] = 0.93 * self.clp[k] + ll[k]
         mx_ = max(self.clp.values())
@@ -691,6 +703,7 @@ class ObjectShape:
             e["n"] += 1
         self.est["p_class"] = {k: round(v, 2) for k, v in pc_.items() if v >= 0.05}
         self.est["edges_only"] = bool(pads and not locs)
+        self.est["cues"] = cue_info
         # centre + axis smoothed like the radius (a drawn object that does not jump every frame)
         e0 = self.est
         if cen is not None and e0.get("centre") is not None and e0.get("n", 1) > 1:
@@ -734,7 +747,7 @@ class ObjectShape:
                     length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
                     kinds=e.get("kinds"), phis=e.get("phis"), label=lab, cloud=e.get("cloud") or [],
                     cloud_n=e.get("cloud_n", 0), rms=None if e.get("rms") is None else round(float(e["rms"]), 2),
-                    p_class=e.get("p_class"),
+                    p_class=e.get("p_class"), cues=e.get("cues") or {},
                     text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %"
                     + ("  [pad edges only]" if e.get("edges_only") else ""),
                     geom=dict(palm_r=self.G.palm_r, finger_l=self.G.finger_l))
@@ -751,7 +764,8 @@ class ObjectShape:
         rp, rg = o.get("r_prop"), o.get("r_gel")
         return (f"[OBJECT] {o['text']}  | fingers say diam "
                 + (f"{2 * rp:.0f}" if rp else "-") + " mm, gels say " + (f"{2 * rg:.0f}" if rg else "-")
-                + f" mm | pads {o['pads']} {o['kinds']}")
+                + f" mm | pads {o['pads']} {o['kinds']}"
+                + "".join(f" | {k_} {v_}" for k_, v_ in (o.get("cues") or {}).items()))
 
 
 # ---------------------------------------------------------------------------------------------------------

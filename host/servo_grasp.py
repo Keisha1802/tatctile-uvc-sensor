@@ -673,7 +673,7 @@ class GraspLog:
                       "cal_phase"]
         cols += ["wrist_" + c for c in self.wcols]
         cols += ["load_px", "load_g", "grip_floor", "obj_tilt_deg", "obj_tilt_spread"]
-        cols += ["obj_shape", "obj_d_mm", "obj_conf", "obj_p_class", "obj_kinds", "obj_r_fingers_mm", "obj_r_gels_mm"]
+        cols += ["obj_shape", "obj_d_mm", "obj_conf", "obj_p_class", "obj_kinds", "obj_r_fingers_mm", "obj_r_gels_mm", "obj_cues"]
         cols += ["message", "events"]
         self.cols = cols
         self.ml = {}                       # set by the live ML: probabilities + action of this row
@@ -747,7 +747,8 @@ class GraspLog:
         Sh = st.get("shapeinfo") or {}
         r += [Sh.get("shape", "") if Sh.get("valid") else "", Sh.get("d_mm", ""), Sh.get("conf", ""),
               " ".join(f"{k}:{v}" for k, v in (Sh.get("p_class") or {}).items()), " ".join(Sh.get("kinds") or []),
-              "" if Sh.get("r_prop") is None else f"{Sh['r_prop']:.2f}", "" if Sh.get("r_gel") is None else f"{Sh['r_gel']:.2f}"]
+              "" if Sh.get("r_prop") is None else f"{Sh['r_prop']:.2f}", "" if Sh.get("r_gel") is None else f"{Sh['r_gel']:.2f}",
+              "; ".join(f"{k_} {v_}" for k_, v_ in (Sh.get("cues") or {}).items())]
         msg = st["msg"] if st["msg"] != self.last_msg else ""
         self.last_msg = st["msg"]
         r += [msg, " | ".join(notes)]
@@ -3027,6 +3028,7 @@ def main():
                     joints=[dict(id=i + 1, deg=num(a), load=num(l),
                                  sent=num(cmd[i]) if cmd is not None else None) for i, (a, l) in enumerate(st["servo"])],
                     fingers=fs, wrist=Wd, refine=dict(st.get("rf_view") or {}), layout=twin_layout, pad_map=twin_pad,
+                    grip=PSET[0],
                     load={k_: (num(v_) if isinstance(v_, (float, np.floating)) else v_)
                           for k_, v_ in (st.get("loadinfo") or {}).items()})
 
