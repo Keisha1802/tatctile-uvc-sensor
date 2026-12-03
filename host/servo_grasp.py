@@ -1018,7 +1018,7 @@ def main():
 
     no_tact = "--no-tactile" in args
     together = "--together" in args
-    speed, squeeze = opt(args, "speed", 8.0), opt(args, "squeeze", 5.0)
+    speed, squeeze = opt(args, "speed", 14.0), opt(args, "squeeze", 5.0)
     contact_load = opt(args, "contact-load", 0.6)
     c_depth = opt(args, "contact-depth", 0.10)          # mm above the tare value
     c_area = opt(args, "contact-area", 0.02)            # fraction of the image above the tare value
@@ -1026,9 +1026,9 @@ def main():
     # INDUSTRIAL MOTION: fast to a pre-grasp angle just before the object (learned per --object from the
     # last contacts, else --pregrasp-margin before the taught closed pose), then the normal approach
     # speed until the gel feels it; trapezoidal velocity (--accel) instead of a hard step
-    fast = opt(args, "fast", 45.0)                      # deg/s: free motion (approach to pre-grasp, open)
+    fast = opt(args, "fast", 70.0)                      # deg/s: free motion (approach to pre-grasp, open)
     fast_ramp = opt(args, "fast-ramp", 30.0)            # deg before the pre-grasp angle where the approach slows
-    fast_min = opt(args, "fast-min", 20.0)              # deg/s at the end of the fast approach
+    fast_min = opt(args, "fast-min", 30.0)              # deg/s at the end of the fast approach
     ahead = opt(args, "ahead", 3.0)                     # deg: near the object a closing finger's target stays at
                                                          # most this far ahead of where the servo IS (speed cap)
     lag_slow = opt(args, "lag-slow", 4.0)               # deg: a servo lagging more than this slows the target
@@ -1038,7 +1038,7 @@ def main():
     pg_margin = opt(args, "pregrasp-margin", 8.0)       # deg before the learned contact angle
     pg_unknown = opt(args, "pregrasp-unknown", 25.0)    # deg before the closed pose if nothing is learned
     pre_depth = opt(args, "pre-depth", 0.03)            # mm: the gel starts to feel the object ...
-    pre_speed = opt(args, "pre-speed", 2.0)             # ... -> that finger closes at this speed (deg/s)
+    pre_speed = opt(args, "pre-speed", 4.0)             # ... -> that finger closes at this speed (deg/s)
     min_fps = opt(args, "min-fps", 10.0)
     kp, ki, kd = opt(args, "kp", 20.0), opt(args, "ki", 3.0), opt(args, "kd", 0.3)
     v_max = opt(args, "vmax", 6.0)                       # deg/s, PID output limit

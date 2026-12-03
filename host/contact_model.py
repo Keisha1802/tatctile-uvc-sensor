@@ -106,7 +106,7 @@ def moment_ll(P, pad_w=25.0, pad_h=32.0):
     if P is None:
         return None
     la = math.log(max(P["aspect"], 1.0))
-    l_round, l_line = math.log(1.5), math.log(2.2)
+    l_round, l_line = math.log(1.8), math.log(2.6)          # (04:15: more room for the ball)
     ll = {}
     ll["sphere"] = -0.5 * (max(0.0, la - l_round) / 0.15) ** 2 - (2.0 if P.get("crossing") else 0.0)
     ll["cylinder"] = -0.5 * (max(0.0, l_line - la) / 0.15) ** 2 if not P.get("crossing") else 0.0
