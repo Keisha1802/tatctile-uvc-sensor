@@ -864,7 +864,7 @@ class ObjectShape:
                     length=e.get("length"), r_prop=e.get("r_prop"), r_gel=e.get("r_gel"), pads=e.get("pads"),
                     kinds=e.get("kinds"), phis=e.get("phis"), label=lab, cloud=e.get("cloud") or [],
                     cloud_n=e.get("cloud_n", 0), rms=None if e.get("rms") is None else round(float(e["rms"]), 2),
-                    p_class=e.get("p_class"), cues=e.get("cues") or {}, known=e.get("known"),
+                    p_class=e.get("p_class"), cues=e.get("cues") or {}, known=e.get("known"), width=e.get("width"),
                     text=txt + (f"  ({lab})" if lab else "") + f"  conf {100 * e['conf']:.0f} %"
                     + ("  [pad edges only]" if e.get("edges_only") else ""),
                     geom=dict(palm_r=self.G.palm_r, finger_l=self.G.finger_l))

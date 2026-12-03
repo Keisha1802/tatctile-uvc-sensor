@@ -295,6 +295,12 @@ Options:
   --contact-load=NM  load that counts as contact with --no-tactile (default 0.6)
   --no-log           do not write host/grasp_logs/grasp_<time>.csv (default: log every loop pass)
   --object=NAME      object name written in every row and in episodes.csv (for ML datasets)
+  ONE WINDOW (default with --sensor=triple / dual): the sensor runs without its own windows and its camera
+                     panel (speckle | flow | depth) is shown on the right of this window; sensor keys work here:
+                     r baseline reset, d ROI, a arrows, x detail, f depth refine, s snapshot. --two-windows = old way
+  --ros              ROS 2 topics of the whole hand (hand_ros.py): /dg6/joint_states, /dg6/state (JSON),
+                     /dg6/object (JSON), /dg6/finger<N>/contact|depth_mm|load_nm|depth_grid  (--ros-ns, --ros-hz=20).
+                     Source ROS 2 first. Per-camera sensor topics too: add 'ros' after the '--' 
   TOUCH MEMORY (object_library.py): key l = which object is in the hand (off / ball / cylinder / box / valve;
                      --teach=a,b,c for other names). Every grasp that reaches HOLD is remembered under it
                      (grasp_logs/object_library.json); every grasp is compared with what was taught -> in HOLD
@@ -1307,13 +1313,21 @@ def main():
             sys.exit(f"[ML] {e}")
     tact = None if no_tact else Tactile(opt(args, "udp", 9870, int))
     sensor = None
+    emb_sock, emb_img = None, [None]
     if tact:
         tact.start()
         if sensor_mode and sensor_mode != "none":
+            # ONE WINDOW (default; --two-windows = the sensor's own window as before): the sensor runs without
+            # windows and sends its camera panel here as a JPEG; it is shown on the right of this window
+            if "--two-windows" not in args and sensor_mode in ("triple", "dual"):
+                emb_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                emb_sock.bind(("127.0.0.1", 0))
+                emb_sock.setblocking(False)
+                sensor_args = sensor_args + [f"--embed={emb_sock.getsockname()[1]}"]
             sensor = SensorProc([sensor_mode] + sensor_args, tact.sock.getsockname()[1])
     if sensor:
         cv2.namedWindow(WIN)
-        cv2.moveWindow(WIN, 980, 40)                       # next to the sensor window
+        cv2.moveWindow(WIN, 0 if emb_sock is not None else 980, 40)
         note(f"[INFO] listening for tactile data on UDP {tact.sock.getsockname()[1]} (sensor with --udp)")
 
     # finger = one moving joint; u = 0 (open) .. 1 (closed) along its own taught range
@@ -3509,6 +3523,12 @@ def main():
     # that reaches HOLD is remembered under it and recognised from then on - no restart per object
     teach_names = [n_.strip() for n_ in str(opt(args, "teach", "ball,cylinder,box,valve", str)).split(",") if n_.strip()]
     teach_names = [""] + teach_names
+    # ROS 2 (--ros): the whole hand as topics (hand_ros.py)
+    hros = None
+    ros_hz = opt(args, "ros-hz", 20.0)
+    if "--ros" in args:
+        from hand_ros import HandROS
+        hros = HandROS(opt(args, "ros-ns", "/dg6", str), log=note)
     st["shapeobj"].surf = SurfaceClasses(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_logs",
                                                       "surface_classes_v2.json"), log=note)   # v2: panel depth (04:07)
     # TOUCH MEMORY (object_library.py): grasps with --object=NAME teach, every grasp is compared with them
@@ -4349,6 +4369,23 @@ def main():
             panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), tw_])
         elif twin_mode == "window":
             cv2.imshow("digital twin", st["twin_img"])
+        if emb_sock is not None:                                   # the sensor's camera panel, same window
+            while True:
+                try:
+                    data_, _ = emb_sock.recvfrom(65535)
+                except (BlockingIOError, OSError):
+                    break
+                im_ = cv2.imdecode(np.frombuffer(data_, np.uint8), cv2.IMREAD_COLOR)
+                if im_ is not None:
+                    emb_img[0] = im_
+            if emb_img[0] is not None:
+                e_ = emb_img[0]
+                e_ = cv2.resize(e_, (max(1, int(e_.shape[1] * panel.shape[0] / e_.shape[0])), panel.shape[0]),
+                                interpolation=cv2.INTER_AREA)
+                panel = np.hstack([panel, np.full((panel.shape[0], 6, 3), (20, 16, 15), np.uint8), e_])
+        if hros is not None and now - st.get("t_ros", 0.0) >= 1.0 / ros_hz:
+            st["t_ros"] = now
+            hros.publish(TS, twin_view.decode_grid)
         cv2.imshow(WIN, panel)
         if not st.get("mouse3d_on"):
             try:                                                   # after the first imshow (Qt needs the window)
@@ -4379,6 +4416,11 @@ def main():
         if k in (ord("q"), 27):
             stop("quit")
             break
+        if emb_sock is not None and k in (ord("r"), ord("d"), ord("a"), ord("x"), ord("f"), ord("s")):
+            try:                                                   # sensor keys (one window): r reset, d ROI,
+                rs_sock.sendto(f"key {chr(k)}".encode(), ("127.0.0.1", 9871))   # a arrows, x detail, f refine,
+            except OSError:                                        # s snapshot
+                pass
         far_rot = [b for b in base_ids if st["servo"][b][0] is not None
                    and abs(st["servo"][b][0] - (P_open[b] + B["off"][b])) > 10.0] if base_ids else []
         if k in (ord("g"), ord("a")) and far_rot and st["mode"] in ("IDLE", "OPEN", "STOPPED") \
@@ -4503,6 +4545,8 @@ def main():
                 TV["pitch"] = float(np.clip(TV["pitch"] + (-10.0 if k == ord("-") else 10.0), -10.0, 85.0))
             st["twin_img"] = None
     aref_release("quit")
+    if hros is not None:
+        hros.close()
     if ml is not None:
         ml.stop()
     if log:

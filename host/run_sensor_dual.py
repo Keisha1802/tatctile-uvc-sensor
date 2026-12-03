@@ -83,6 +83,10 @@ C_OK    = (120, 200, 90)    # green
 C_WARN  = (60, 190, 240)    # yellow
 FONT    = cv2.FONT_HERSHEY_SIMPLEX
 MAX_WIN_H = 1000            # initial window height cap (3 cameras on a laptop screen)
+# ONE WINDOW (servo_grasp): '--embed=PORT' = no own windows; the composed camera panel is sent as a JPEG over
+# UDP to 127.0.0.1:PORT and shown inside the grasp program's window. Keys arrive as 'key X' commands.
+EMBED_PORT = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--embed=")), 0)
+EMBED_W = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--embed-w=")), 520)
 TW, TH  = 320, 240          # size of one on-screen panel
 GAP     = 6
 
@@ -621,8 +625,25 @@ def cmd_poll(k):
             data, _ = k.recvfrom(256)
         except (BlockingIOError, OSError):
             break
-        out.append(data.decode("utf-8", "replace").strip().lower())
+        t_ = data.decode("utf-8", "replace").strip()
+        out.append(t_ if t_.startswith("key ") else t_.lower())
     return out
+
+
+def embed_send(sock, panel, port, width=520):
+    """the composed panel as one JPEG datagram (quality lowered until it fits in one UDP packet)"""
+    if sock is None or panel is None:
+        return
+    sc = width / float(panel.shape[1])
+    img = cv2.resize(panel, (width, max(1, int(panel.shape[0] * sc))), interpolation=cv2.INTER_AREA)
+    for q in (75, 60, 45, 30):
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])
+        if ok and len(buf) < 60000:
+            try:
+                sock.sendto(buf.tobytes(), ("127.0.0.1", port))
+            except OSError:
+                pass
+            return
 
 
 def _cam_proc(spec, cmd_q, out_q):
@@ -871,27 +892,37 @@ def _main_procs(devs, base, args, opts):
         return
 
     WIN, TBW = "Tactile DUAL", "Tactile DUAL - controls"
-    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
-    cv2.namedWindow(TBW, cv2.WINDOW_NORMAL); cv2.resizeWindow(TBW, 430, 520)
+    tb_names = [f"roi_thresh {m['title']}" for m in metas]
+    esock = None
+    if EMBED_PORT:
+        import socket as _sk
+        esock = _sk.socket(_sk.AF_INET, _sk.SOCK_DGRAM)
+        print(f"[INFO] ONE WINDOW: camera panel -> the grasp program (udp {EMBED_PORT}); no own windows; "
+              "the controls use the saved config")
+    else:
+        cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+        cv2.namedWindow(TBW, cv2.WINDOW_NORMAL); cv2.resizeWindow(TBW, 430, 520)
 
     def nb(n, v, mx): cv2.createTrackbar(n, TBW, int(v), mx, lambda _: None)
-    tb_names = [f"roi_thresh {m['title']}" for m in metas]
-    for tn, r0 in zip(tb_names, roi0):
-        nb(tn, r0, 200)
-    nb("arrow_scale", gui.get("arrow_scale", 5), 25); nb("arrow_step", gui.get("arrow_step", 16), 40)
-    nb("deadzone x10", base.flow_deadzone * 10, 40)
-    nb("ema x100", base.flow_ema * 100, 95)
-    nb("release x100", base.flow_ema_release * 100, 95)
-    nb("tavg", max(base.temporal_avg, 1), 8)
-    nb("depth_min x100", base.depth_min * 100, 30)
-    nb("depth_open", base.depth_open, 9)
-    nb("mask margin", max(base.valid_margin, 0), 60)
-    nb("rebase hold", base.rebaseline_hold, 30)
-    nb("rebase thr x10", base.rebaseline_flow_thresh * 10, 40)
+    if not EMBED_PORT:
+        for tn, r0 in zip(tb_names, roi0):
+            nb(tn, r0, 200)
+        nb("arrow_scale", gui.get("arrow_scale", 5), 25); nb("arrow_step", gui.get("arrow_step", 16), 40)
+        nb("deadzone x10", base.flow_deadzone * 10, 40)
+        nb("ema x100", base.flow_ema * 100, 95)
+        nb("release x100", base.flow_ema_release * 100, 95)
+        nb("tavg", max(base.temporal_avg, 1), 8)
+        nb("depth_min x100", base.depth_min * 100, 30)
+        nb("depth_open", base.depth_open, 9)
+        nb("mask margin", max(base.valid_margin, 0), 60)
+        nb("rebase hold", base.rebaseline_hold, 30)
+        nb("rebase thr x10", base.rebaseline_flow_thresh * 10, 40)
     prev_thr = list(roi0)
     prev = dict(mgn=max(base.valid_margin, 0), vals=None, arrow=None)
 
     def read_controls(force=False):
+        if EMBED_PORT:                                   # no trackbars: the saved config stays
+            return
         arrow = dict(scale=max(1, cv2.getTrackbarPos("arrow_scale", TBW)),
                      step=max(6, cv2.getTrackbarPos("arrow_step", TBW)))
         if force or arrow != prev["arrow"]:
@@ -963,7 +994,7 @@ def _main_procs(devs, base, args, opts):
     say("[INFO] press r with NO contact for the baseline")
     try:
         while True:
-            for i, tn in enumerate(tb_names):
+            for i, tn in enumerate([] if EMBED_PORT else tb_names):
                 v = cv2.getTrackbarPos(tn, TBW)
                 if v != prev_thr[i]:
                     send("set", "req_thresh", v, only=i); prev_thr[i] = v
@@ -983,11 +1014,14 @@ def _main_procs(devs, base, args, opts):
                 t_disp = time.time()
                 panel = compose([cards[n] for n in names], [stats[n] for n in names],
                                 metas, state)
-                if not sized:
-                    _sc = min(1.0, MAX_WIN_H / panel.shape[0])     # 3 cameras: fit the screen
-                    cv2.resizeWindow(WIN, int(panel.shape[1] * _sc), int(panel.shape[0] * _sc))
-                    sized = True
-                cv2.imshow(WIN, panel)
+                if EMBED_PORT:
+                    embed_send(esock, panel, EMBED_PORT, EMBED_W)
+                else:
+                    if not sized:
+                        _sc = min(1.0, MAX_WIN_H / panel.shape[0])     # 3 cameras: fit the screen
+                        cv2.resizeWindow(WIN, int(panel.shape[1] * _sc), int(panel.shape[0] * _sc))
+                        sized = True
+                    cv2.imshow(WIN, panel)
             if "prof" in args and time.time() - t_prof >= 3.0:
                 t_prof = time.time()
                 try:
@@ -1004,9 +1038,15 @@ def _main_procs(devs, base, args, opts):
                 state["dead"] = True
                 say("[ERROR] a camera process stopped (see messages above); press q")
 
-            k = cv2.waitKey(30) & 0xFF
+            if EMBED_PORT:
+                time.sleep(0.03)
+                k = 255
+            else:
+                k = cv2.waitKey(30) & 0xFF
             for c_ in cmd_poll(csock):
-                if c_ == "reset":
+                if c_.startswith("key ") and len(c_) > 4:       # a key pressed in the grasp program's window
+                    k = ord(c_[4])
+                elif c_ == "reset":
                     send("set", "req_reset", True); say("[INFO] baseline reset (all cameras) - requested by the grasp program")
                 elif c_ in ("aref hold", "aref release"):
                     # hold: grasping -> no automatic re-reference (it would take the held object
@@ -1043,12 +1083,12 @@ def _main_procs(devs, base, args, opts):
             elif k == ord("w"):
                 flags["aref"] = not flags["aref"]; send("aref", flags["aref"])
                 say(f"[INFO] adaptive referencing {'ON' if flags['aref'] else 'OFF'}")
-            elif k == ord("u"):
+            elif k == ord("u") and not EMBED_PORT:
                 for n_, v_ in CLEAN_TB.items():
                     cv2.setTrackbarPos(n_, TBW, v_)
                 read_controls(force=True)
                 say("[INFO] controls cleaned (deadzone/EMA/release 0, tavg 1, rebase hold 0) - release, press r")
-            elif k == ord("c"):
+            elif k == ord("c") and not EMBED_PORT:
                 read_controls(force=True)
                 _g = {f"roi_thresh_{nm}": cv2.getTrackbarPos(tn, TBW)
                       for nm, tn in zip(names, tb_names)}
