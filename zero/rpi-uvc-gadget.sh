@@ -41,9 +41,12 @@ echo 500   > $G/configs/c.1/MaxPower
 F=$G/functions/uvc.0
 mkdir -p $F
 
-# frame <format-dir> <w> <h> <interval100ns...>   (interval = 1e7 / fps)
+# frame <format-dir> <w> <h> <interval100ns...>   (interval = 1e7 / fps, shortest first)
+# the DEFAULT interval is $DEF if set (and listed), else the first one
 frame() {
     local fmt=$1 w=$2 h=$3; shift 3
+    local def=$1
+    [[ -n ${DEF:-} && " $* " == *" $DEF "* ]] && def=$DEF
     local d=$F/streaming/$fmt/${h}p
     mkdir -p $d
     echo $w > $d/wWidth
@@ -51,7 +54,7 @@ frame() {
     echo $(( w * h * 2 )) > $d/dwMaxVideoFrameBufferSize
     echo $(( w * h * 16 * 5 ))   > $d/dwMinBitRate
     echo $(( w * h * 16 * 120 )) > $d/dwMaxBitRate
-    echo $1 > $d/dwDefaultFrameInterval
+    echo $def > $d/dwDefaultFrameInterval
     # MUST be a single write(): configfs replaces the content on every write, so
     # printf (which writes once per argument) would keep only the last interval.
     cat > $d/dwFrameInterval <<EOI
@@ -59,14 +62,31 @@ $(printf '%s\n' "$@")
 EOI
 }
 
-# Uncompressed YUYV (best for speckle): 640x480 @ 15 (default)/10,
-# 384x288 @ 30/15, 320x256 @ 60/30/15. Heights must be multiples of 32
-# (320x240 gives EINVAL in uvc-gadget).
-frame uncompressed/u 640 480 666666 1000000
-frame uncompressed/u 384 288 333333 666666
-frame uncompressed/u 320 256 166666 333333 666666
-# MJPEG (faster over USB, but compression artifacts)
-frame mjpeg/m 640  480 333333 666666
+# Which Pi? A Zero 2 W (4 x Cortex-A53) converts and sends frames much faster than a Zero W
+# (1 x ARMv6), so it offers higher frame rates. The USB limit is the same for both: the dwc2
+# FIFO allows 2048 B per 125 us microframe = 16.4 MB/s; 640x480 YUYV = 0.61 MB per frame
+# -> at most ~26 fps. The default stays 15 fps (hosts that ask for nothing get what they had).
+MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)
+if [[ $MODEL == *"Zero 2"* ]]; then
+    echo "model: $MODEL -> Zero 2 W modes (640x480 YUYV up to 25 fps)"
+    # Uncompressed YUYV (best for speckle): 640x480 @ 25/20/15/10, 384x288 @ 60/30/15,
+    # 320x256 @ 90/60/30. Heights must be multiples of 32 (320x240 gives EINVAL in uvc-gadget).
+    DEF=666666 frame uncompressed/u 640 480 400000 500000 666666 1000000
+    DEF=333333 frame uncompressed/u 384 288 166666 333333 666666
+    DEF=166666 frame uncompressed/u 320 256 111111 166666 333333
+    # MJPEG (less USB bandwidth, compression artefacts): 640x480 @ 30/15
+    DEF=333333 frame mjpeg/m 640 480 333333 666666
+else
+    echo "model: $MODEL -> Zero W modes (640x480 YUYV 15 fps)"
+    # Uncompressed YUYV (best for speckle): 640x480 @ 15 (default)/10,
+    # 384x288 @ 30/15, 320x256 @ 60/30/15. Heights must be multiples of 32
+    # (320x240 gives EINVAL in uvc-gadget).
+    frame uncompressed/u 640 480 666666 1000000
+    frame uncompressed/u 384 288 333333 666666
+    frame uncompressed/u 320 256 166666 333333 666666
+    # MJPEG (faster over USB, but compression artifacts)
+    frame mjpeg/m 640  480 333333 666666
+fi
 
 mkdir -p $F/streaming/header/h
 ln -s $F/streaming/uncompressed/u $F/streaming/header/h/u

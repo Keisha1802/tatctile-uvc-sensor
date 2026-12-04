@@ -175,4 +175,6 @@ cleans the controls, and `meta.json` records `camera_lock: false`.
 - **Noise left after a press**: adaptive referencing waits until the gel is still
   (`--aref-still=1.5` for slow gels); check the `[AREF]` lines in the terminal.
 - **Dual: `proc` fps below `cam` fps**: each camera runs in its own process by default (Python threads block each other). `threads` selects the old single-process mode; `prof` shows where the time goes.
-- **~15 fps maximum**: limit of the Pi Zero W; a Pi Zero 2 W runs the same firmware faster.
+- **~15 fps maximum**: limit of the Pi Zero W. A **Pi Zero 2 W** runs the same `zero/` firmware; the
+  board is detected and 640×480 YUYV is offered at 25 / 20 / 15 / 10 fps (USB limit ~26 fps). The
+  host still asks for 15 fps unless told otherwise: add `--usb-fps=20` (or 25) to the sensor command.

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# tune_zero.sh — steady 15 fps from a Pi Zero W UVC camera WITHOUT changing resolution/fps.
+# tune_zero.sh — steady frame rate from a Pi Zero W / Zero 2 W UVC camera WITHOUT changing resolution/fps.
 #
-# A Zero W (one ARMv6 core) is at its limit at 640x480 YUYV 15 fps. Frames arrive late or
+# A Zero W (one ARMv6 core) is at its limit at 640x480 YUYV 15 fps; a Zero 2 W at 20-25 fps. Frames arrive late or
 # incomplete when the CPU is clocked down or busy with other things. This script:
-#   1. keeps the CPU at its normal 1 GHz all the time (force_turbo=1, NO over-voltage,
+#   1. keeps the CPU at its normal 1 GHz all the time (both boards) (force_turbo=1, NO over-voltage,
 #      no overclock) instead of ramping up from 700 MHz when the load arrives
 #   2. gives uvc-gadget priority over everything else (nice -15; not realtime, so SSH and
 #      WiFi keep working)

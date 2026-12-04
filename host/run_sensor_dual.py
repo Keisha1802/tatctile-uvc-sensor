@@ -85,6 +85,8 @@ FONT    = cv2.FONT_HERSHEY_SIMPLEX
 MAX_WIN_H = 1000            # initial window height cap (3 cameras on a laptop screen)
 # ONE WINDOW (servo_grasp): '--embed=PORT' = no own windows; the composed camera panel is sent as a JPEG over
 # UDP to 127.0.0.1:PORT and shown inside the grasp program's window. Keys arrive as 'key X' commands.
+# Pi Zero 2 W cameras offer 640x480 at 25 / 20 / 15 / 10 fps (Zero W: 15 / 10): '--usb-fps=20'
+USB_FPS = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--usb-fps=")), 0.0)
 EMBED_PORT = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--embed=")), 0)
 EMBED_W = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--embed-w=")), 520)
 TW, TH  = 320, 240          # size of one on-screen panel
@@ -655,7 +657,7 @@ def _cam_proc(spec, cmd_q, out_q):
         cv2.setNumThreads(spec["cv_threads"])
         rsf.install_flow_method(spec["flow_method"])
         nm, dev = spec["name"], spec["dev"]
-        prof = dict(rsf.PROFILES["usb"])
+        prof = dict(rsf.PROFILES["usb"], **({"fr": spec["usb_fps"]} if spec.get("usb_fps") else {}))
         reader = rsf.UsbCameraReader(dev, prof["cw"], prof["ch"], prof["fr"])
         prof["cw"], prof["ch"] = reader.size
         cfg = spec["cfg"]
@@ -824,7 +826,7 @@ def _main_procs(devs, base, args, opts):
     roi0 = [int(gui.get(f"roi_thresh_{nm}", base.roi_thresh)) for nm in names]
     for i, (nm, dev) in enumerate(zip(names, devs)):
         cfg_i = copy.deepcopy(base); cfg_i.roi_thresh = roi0[i]
-        spec = dict(name=nm, dev=dev, cfg=cfg_i, sensor_w=opts["sensor_w"],
+        spec = dict(name=nm, dev=dev, cfg=cfg_i, sensor_w=opts["sensor_w"], usb_fps=USB_FPS,
                     cv_threads=max(1, (ncores - 1) // len(devs)),
                     flow_method=opts["flow_method"], nocalib=("nocalib" in args),
                     calib_dir=opts["calib_dir"], topt=opts["topt"], aopt=opts["aopt"],
@@ -1266,7 +1268,7 @@ def main():
         return b.split("_Tactile")[0].replace("usb-", "") if "_Tactile" in b else b
 
     def open_usb(dev):
-        prof = dict(rsf.PROFILES["usb"])
+        prof = dict(rsf.PROFILES["usb"], **({"fr": USB_FPS} if USB_FPS else {}))
         rd = rsf.UsbCameraReader(dev, prof["cw"], prof["ch"], prof["fr"])
         prof["cw"], prof["ch"] = rd.size
         c = copy.deepcopy(base)
