@@ -14,11 +14,12 @@ UVC_BIN=$(command -v uvc-gadget)
 # The kernel UVC gadget driver (6.8+) spreads every frame over the frame interval it was given
 # with VIDIOC_S_PARM, and uvc-gadget never sets it -> the driver default 666666 (= 15 fps) paced
 # EVERY stream at 15 fps, whatever the host asked for (test pattern too). Set it to the fastest
-# rate we offer: each frame then goes out as soon as it is ready (slower streams just get idle
+# rate we offer (Zero 2 W: 90 = 320x256 mode; bigger frames are then sent at the full USB
+# bandwidth, the driver clamps the packet size): each frame then goes out as soon as it is ready (slower streams just get idle
 # gaps). UVC_FPS=0 leaves the driver default.
 set_uvc_rate() {
     local fps=${UVC_FPS:-15} v d
-    [[ $(tr -d '\0' < /proc/device-tree/model 2>/dev/null) == *"Zero 2"* ]] && fps=${UVC_FPS:-40}
+    [[ $(tr -d '\0' < /proc/device-tree/model 2>/dev/null) == *"Zero 2"* ]] && fps=${UVC_FPS:-90}
     [[ $fps -gt 0 ]] || return 0
     for _ in $(seq 50); do                               # the video node appears after the UDC bind
         for v in /dev/video*; do
