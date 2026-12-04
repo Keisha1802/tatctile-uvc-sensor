@@ -11,9 +11,32 @@ CFS=/sys/kernel/config/usb_gadget
 G=$CFS/g1
 UVC_BIN=$(command -v uvc-gadget)
 
+# The kernel UVC gadget driver (6.8+) spreads every frame over the frame interval it was given
+# with VIDIOC_S_PARM, and uvc-gadget never sets it -> the driver default 666666 (= 15 fps) paced
+# EVERY stream at 15 fps, whatever the host asked for (test pattern too). Set it to the fastest
+# rate we offer: each frame then goes out as soon as it is ready (slower streams just get idle
+# gaps). UVC_FPS=0 leaves the driver default.
+set_uvc_rate() {
+    local fps=${UVC_FPS:-15} v d
+    [[ $(tr -d '\0' < /proc/device-tree/model 2>/dev/null) == *"Zero 2"* ]] && fps=${UVC_FPS:-40}
+    [[ $fps -gt 0 ]] || return 0
+    for _ in $(seq 50); do                               # the video node appears after the UDC bind
+        for v in /dev/video*; do
+            v4l2-ctl -d "$v" -D 2>/dev/null | grep -q "Driver name.*g_uvc" && d=$v && break 2
+        done
+        sleep 0.1
+    done
+    if [[ -n ${d:-} ]] && v4l2-ctl -d "$d" --set-output-parm="$fps" >/dev/null 2>&1; then
+        echo "UVC gadget $d: frame pacing set to $fps fps (driver: $(v4l2-ctl -d "$d" --get-output-parm 2>/dev/null | grep -i 'per second' | sed 's/.*: //'))"
+    else
+        echo "[WARN] could not set the UVC frame interval (gadget node ${d:-not found}) - stays 15 fps"
+    fi
+}
+
 if [[ -d $G ]]; then
     if [[ -n "$(cat $G/UDC 2>/dev/null)" ]]; then
         echo "gadget already active -> starting uvc-gadget"
+        set_uvc_rate
         exec "$UVC_BIN" -c 0 uvc.0
     fi
     echo "old (incomplete) gadget found -> reboot first to clear it: sudo reboot"
@@ -113,4 +136,5 @@ ln -s $F $G/configs/c.1/uvc.0
 ls /sys/class/udc | head -n1 > $G/UDC
 
 echo "gadget active -> running $UVC_BIN"
+set_uvc_rate
 exec "$UVC_BIN" -c 0 uvc.0
