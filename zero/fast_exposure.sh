@@ -43,13 +43,15 @@ def fix_agc(agc):
     blocks = agc.get("channels", [agc])               # newer files: a list of channels
     for b in blocks:
         for name, m in (b.get("exposure_modes") or {}).items():
-            sh, gn = m.get("shutter"), m.get("gain")
+            # the key is 'shutter' in older tuning files, 'exposure' in newer libcamera (0.4+)
+            key = "exposure" if "exposure" in m else "shutter"
+            sh, gn = m.get(key), m.get("gain")
             if not sh or not gn:
                 continue
             new_sh = sorted({min(int(v), cap) for v in sh})
             while len(new_sh) < len(sh):               # keep the list length (pairs with 'gain')
                 new_sh.append(new_sh[-1])
-            m["shutter"] = new_sh
+            m[key] = new_sh
             # the light lost by the shorter exposure comes from gain instead (up to 16x)
             m["gain"] = [max(float(g), 1.0) for g in gn[:-1]] + [max(float(gn[-1]), 16.0)]
             n += 1
@@ -57,6 +59,8 @@ for alg in T.get("algorithms", []):
     for k, v in alg.items():
         if k == "rpi.agc":
             fix_agc(v)
+if n == 0:
+    sys.exit("[ERROR] no AGC exposure modes found in the tuning file - nothing changed")
 json.dump(T, open(out, "w"), indent=2)
 print(f"[ok] {n} exposure modes capped at {cap} us -> {out}")
 EOF
