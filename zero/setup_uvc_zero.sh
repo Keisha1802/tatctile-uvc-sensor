@@ -27,10 +27,10 @@ grep -q "^camera_auto_detect=1" "$CFG" || echo "[WARN] camera_auto_detect=1 miss
 
 echo "== 2. Install build packages"
 apt-get update
-# rpicam-apps-lite too (the full rpicam-apps pulls ffmpeg + mesa + LLVM, ~300 MB): installing libcamera-dev can pull a newer libcamera, and an old
+# rpicam-apps too: installing libcamera-dev can pull a newer libcamera, and an old
 # rpicam-apps then fails with "symbol lookup error ... generateConfiguration" (test tool only)
 apt-get install -y git meson ninja-build build-essential pkg-config \
-                   libcamera-dev libjpeg-dev v4l-utils rpicam-apps-lite
+                   libcamera-dev libjpeg-dev v4l-utils rpicam-apps
 
 echo "== 3. Build & install uvc-gadget"
 SRC="$USER_HOME/uvc-gadget"
