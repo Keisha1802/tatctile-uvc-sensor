@@ -25,7 +25,7 @@ MAX_US=${1:-20000}
 
 # the sensor's tuning file (Zero / Zero 2 W = 'vc4' platform); imx219 unless another sensor is found
 SENSOR=$( (rpicam-hello --list-cameras 2>/dev/null || libcamera-hello --list-cameras 2>/dev/null || true) \
-          | grep -oE "^[[:space:]]*[0-9]+ : [a-z0-9_]+" | head -1 | awk '{print $3}')
+          | grep -oE "^[[:space:]]*[0-9]+ : [a-z0-9_]+" | head -1 | awk '{print $3}' || true)
 SENSOR=${SENSOR:-imx219}
 SRC=$(ls /usr/share/libcamera/ipa/rpi/vc4/${SENSOR}.json /usr/share/libcamera/ipa/raspberrypi/${SENSOR}.json \
       2>/dev/null | head -1 || true)
