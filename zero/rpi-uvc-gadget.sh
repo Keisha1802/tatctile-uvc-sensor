@@ -68,14 +68,16 @@ EOI
 # -> at most ~26 fps. The default stays 15 fps (hosts that ask for nothing get what they had).
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)
 if [[ $MODEL == *"Zero 2"* ]]; then
-    echo "model: $MODEL -> Zero 2 W modes (640x480 YUYV up to 25 fps)"
+    echo "model: $MODEL -> Zero 2 W modes (640x480 YUYV up to 25 fps, 512x384 YUYV up to 40 fps)"
     # Uncompressed YUYV (best for speckle): 640x480 @ 25/20/15/10, 384x288 @ 60/30/15,
     # 320x256 @ 90/60/30. Heights must be multiples of 32 (320x240 gives EINVAL in uvc-gadget).
     DEF=666666 frame uncompressed/u 640 480 400000 500000 666666 1000000
+    # 512x384 (4:3, the host works at 320x240 anyway): 40 / 30 / 15 fps fit the USB limit (15.7 MB/s at 40)
+    DEF=333333 frame uncompressed/u 512 384 250000 333333 666666
     DEF=333333 frame uncompressed/u 384 288 166666 333333 666666
     DEF=166666 frame uncompressed/u 320 256 111111 166666 333333
-    # MJPEG (less USB bandwidth, compression artefacts): 640x480 @ 30/15
-    DEF=333333 frame mjpeg/m 640 480 333333 666666
+    # MJPEG (less USB bandwidth, compression artefacts): 640x480 @ 40/30/15
+    DEF=333333 frame mjpeg/m 640 480 250000 333333 666666
 else
     echo "model: $MODEL -> Zero W modes (640x480 YUYV 15 fps)"
     # Uncompressed YUYV (best for speckle): 640x480 @ 15 (default)/10,
