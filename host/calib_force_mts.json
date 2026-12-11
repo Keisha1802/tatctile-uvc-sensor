@@ -1,0 +1,43 @@
+{
+ "note": "F (N) = a * V^b, V = indented volume (mm^3). MTS step tests 30 Jun 2026 (exp1 flat punch 3x3 cm, 3 specimens pooled (as in the paper), exp2 cylinder, exp2 square). square: only 5 points, contact covers the whole gel window -> rough. star: sensor log has no test.",
+ "default": [
+  0.19946,
+  1.593
+ ],
+ "classes": {
+  "box": [
+   0.19946,
+   1.593
+  ],
+  "cylinder": [
+   0.25127,
+   1.053
+  ],
+  "sphere": [
+   0.19946,
+   1.593
+  ]
+ },
+ "fits": {
+  "flat": {
+   "a": 0.19946,
+   "b": 1.593,
+   "rmse_N": 5.15,
+   "mae_N": 4.03,
+   "n": 13,
+   "specimens": 3
+  },
+  "square": {
+   "a": 0.0028,
+   "b": 1.717,
+   "rmse_N": 0.26,
+   "n": 5
+  },
+  "cylinder": {
+   "a": 0.25127,
+   "b": 1.053,
+   "rmse_N": 0.6,
+   "n": 13
+  }
+ }
+}

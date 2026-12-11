@@ -1,0 +1,27 @@
+__pycache__/
+*.pyc
+.venv/
+# per-machine / per-session output
+host/sensor_config.json
+host/sensor_config_backup_*.json
+host/calib/logs/
+host/rec_*/
+host/dual_*/
+host/snap*/
+host/burst*/
+host/*.csv
+*.png
+!docs/*.png
+!docs/images/*.png
+host/raw_*/
+host/noise_floor_*.json
+host/slip_log_*.csv
+host/servo_grasp.json
+host/servo_grasp_*.json
+host/grasp_logs/
+host/ml_data/
+host/wrist_cal.json
+host/servo_map.json
+firmware/lab_backup.bin
+firmware/lab_patched.bin
+host/object_shape_calib.json
