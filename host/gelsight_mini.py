@@ -330,9 +330,7 @@ class GelPost:
             src.events.append("touch" if c else "release")
         src.A, src.d = A, d
         hm = cv2.applyColorMap((np.clip(d / max(pk, 0.2), 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_JET)
-        # camera + marker arrows | DIFFERENCE to the zeroed gel (x3, grey = no change: shows the contact) | height map
-        diff = cv2.addWeighted(img, 3.0, ref_img, -3.0, 128) if ref_img is not None else np.full_like(img, 128)
-        src.emb = np.hstack([cam, diff, hm])
+        src.emb = np.hstack([cam, hm, hm])           # camera + marker arrows | (unused) | height map
         # for the 3-D view and the comparison: depth grid + the ChromaSense-style fields
         g = cv2.resize(np.clip(d, 0, None), (self.grid[1], self.grid[0]), interpolation=cv2.INTER_AREA)
         src.g = g if c else np.zeros_like(g)
