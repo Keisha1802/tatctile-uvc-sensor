@@ -19,7 +19,7 @@ Options:
     --gs-dev=/dev/videoN     GelSight device (default: found by its name 'GelSight Mini')
     --gs-model=PATH          nnmini.pt (default: ~/GelsightMini/nnmini.pt)
     --gs-remote=IP:8485      the GelSight on another computer (that computer runs gs_stream_sender.py)
-    --gs-hz=15               GelSight processing rate (own process, lower priority: the ChromaSense keeps its rate)
+    --gs-hz=10               GelSight processing rate (own process, lower priority: the ChromaSense keeps its rate)
     --tab=cs|gs|split        start tab                   --size=1600x900
     -- ...                   everything after '--' goes to run_sensor_dual.py (ChromaSense)
 Keys: 1 / 2 / 3 tabs, s settings, r zero both, space pause, q / Esc quit. Drag the 3-D view to orbit."""
@@ -603,7 +603,7 @@ def main():
             gs_dev = opt(own, "gs-dev", None)
             if opt(own, "gs-remote", None):                    # GelSight on another computer (gs_stream_sender.py)
                 gs_dev = "tcp:" + opt(own, "gs-remote", None)
-            gs_src = GM.GelSightProcess(hz=opt(own, "gs-hz", 15.0, float), dev=gs_dev,
+            gs_src = GM.GelSightProcess(hz=opt(own, "gs-hz", 10.0, float), dev=gs_dev,
                                         model=os.path.expanduser(opt(own, "gs-model", "") or "") or None,
                                         sign=cfg["gs"]["sign"], rel=cfg["gs"]["rel"])
             gs_src.set("cmin", cfg["gs"]["cmin"])

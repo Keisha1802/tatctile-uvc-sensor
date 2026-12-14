@@ -413,6 +413,12 @@ class GelSightLive:
                 fr = fr if ok and fr is not None and fr.size else None
                 if fr is not None and (fr.ndim == 1 or fr.shape[0] == 1 or (fr.ndim == 2 and fr.shape[1] == 1)):
                     fr = cv2.imdecode(fr.reshape(-1), cv2.IMREAD_REDUCED_COLOR_4)   # raw JPEG -> 1/4 size
+                    if not getattr(self, "_said_raw", False):
+                        self._said_raw = True
+                        print("[GELSIGHT] JPEG decoded at 1/4 size (fast)", flush=True)
+                elif fr is not None and not getattr(self, "_said_raw", False):
+                    self._said_raw = True
+                    print(f"[GELSIGHT] OpenCV decodes the full {fr.shape[1]}x{fr.shape[0]} frames (slower)", flush=True)
                 elif fr is not None and fr.ndim == 2:
                     fr = cv2.cvtColor(fr, cv2.COLOR_GRAY2BGR)
             except cv2.error:                                     # an empty / broken MJPEG frame
@@ -508,13 +514,22 @@ class GelSightLive:
         n_zero, z_acc, ref_img = 0, None, None
         tq = []
         while not self.stop:
+            now = time.monotonic()
+            due = now - getattr(self, "_t_last", 0.0) >= 1.0 / float(getattr(self, "hz", 10.0))
+            if not due and self.zero_req is False and getattr(self, "_zero_done", False) and \
+                    self.cap is not None and not isinstance(self.cap, RemoteCap):
+                # rate cap WITHOUT decoding: grab() only takes the frame off the camera (the Mini's 8-Mpx JPEG
+                # decoding of every frame took a whole CPU core from the ChromaSense)
+                try:
+                    if not self.cap.grab():
+                        self._read()                       # let the failure / reconnect logic see it
+                except cv2.error:
+                    pass
+                continue
             fr = self._read()
             if fr is None:
                 continue
             now = time.monotonic()
-            if now - getattr(self, "_t_last", 0.0) < 1.0 / float(getattr(self, "hz", 15.0)) and self.zero_req is False \
-                    and getattr(self, "_zero_done", False):
-                continue                                    # rate cap: leave CPU for the ChromaSense
             self._t_last = now
             tq = [t for t in tq if now - t < 1.0] + [now]
             t_p = time.monotonic()
@@ -609,7 +624,7 @@ def _worker(q_out, q_cmd, kw):
         os.nice(int(kw.pop("nice", 5)))
     except (OSError, AttributeError):
         pass
-    hz = kw.pop("hz", 15.0)
+    hz = kw.pop("hz", 10.0)
     src = GelSightLive(**kw)
     src.hz = hz
     last_st = 0.0
@@ -645,7 +660,7 @@ def _worker(q_out, q_cmd, kw):
 class GelSightProcess:
     """the GelSight Mini in a separate process; same attributes as GelSightLive for the GUI"""
 
-    def __init__(self, hz=15.0, **kw):
+    def __init__(self, hz=10.0, **kw):
         import multiprocessing as mp
         ctx = mp.get_context("spawn")
         self.q_out, self.q_cmd = ctx.Queue(maxsize=2), ctx.Queue()
