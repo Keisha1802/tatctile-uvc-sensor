@@ -613,6 +613,7 @@ BUTTONS = [("zero", "Zero (r)"), ("roi", "ROI (d)"), ("rec", "Record"), ("snap",
 
 
 FULL = "--full" in sys.argv
+NOISE_FLOOR = 0.025                                  # mm: depth below this is camera / gel noise
 
 
 def draw_simple(img, S, A, W, H, HB):
@@ -1195,6 +1196,7 @@ def main():
     kf = opt(own, "force-gain", None, float)
     ks = opt(own, "shear-k", None, float)
     kgs = opt(own, "shear-gain", None, float)
+    globals()["NOISE_FLOOR"] = opt(own, "noise-floor", NOISE_FLOOR, float)
     fpw = opt(own, "force-power", None)
     fpw = tuple(float(v) for v in fpw.split(",")) if fpw else None
     fcal = opt(own, "force-cal", None)
@@ -1300,9 +1302,26 @@ def main():
             if not paused and src.new_f:
                 src.new_f = False
                 t_feat = now
-                S["f"], S["g"] = dict(src.f), (None if src.g is None else src.g.copy())
-                S["A"] = an(S["f"], S["g"])
-                A = S["A"]
+                S["f"] = dict(src.f)
+                g_ = None if src.g is None else src.g.astype(np.float32)
+                if g_ is not None:
+                    # DE-NOISE the depth grid: temporal average + a noise floor (soft threshold); flat when no contact
+                    gp = S.get("_g_ema")
+                    g_ = g_ if gp is None or gp.shape != g_.shape else 0.55 * g_ + 0.45 * gp
+                    S["_g_ema"] = g_
+                    g_ = np.clip(g_ - NOISE_FLOOR, 0, None)
+                    if not S["f"].get("contact"):
+                        g_ = np.zeros_like(g_)
+                S["g"] = g_
+                A = an(S["f"], S["g"])
+                # smooth the shown numbers a little (the classification inside an() uses the raw values)
+                pa = S.get("_A_ema") or {}
+                for k_ in ("depth", "volume", "force", "area_mm2", "shear", "shear_force", "twist", "cx_mm", "cy_mm"):
+                    if isinstance(A.get(k_), float) and isinstance(pa.get(k_), float) and A.get("contact"):
+                        A[k_] = 0.5 * A[k_] + 0.5 * pa[k_]
+                S["_A_ema"] = {k_: A.get(k_) for k_ in ("depth", "volume", "force", "area_mm2", "shear", "shear_force",
+                                                        "twist", "cx_mm", "cy_mm")}
+                S["A"] = A
                 for key_, v_ in (("depth", A["depth"]), ("load", A["force"] if A["force"] is not None else A["volume"]),
                                  ("shear", A["shear"]), ("slip", A["slip_score"])):
                     S["hist"][key_].append((now, v_))
