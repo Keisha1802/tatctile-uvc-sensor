@@ -218,7 +218,9 @@ def clean_depth(g, keep=0.15, border_frac=0.6):
       mostly on the border of the view (edge artefacts of the flow), are removed"""
     if g is None or not np.any(g > 0):
         return g
-    g = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 0.6)
+    g = g.astype(np.float32)
+    g = cv2.bilateralFilter(g, 5, 0.04, 1.5)               # edge-preserving: flat faces stay flat, edges sharp
+    g = cv2.GaussianBlur(g, (0, 0), 0.5)
     m = (g > 1e-4).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     if n <= 2:
@@ -233,6 +235,17 @@ def clean_depth(g, keep=0.15, border_frac=0.6):
         ok[i] = a >= keep * big and not (on_border and a < border_frac * big)
     ok[np.argmax(np.r_[0, areas])] = True                 # the biggest blob always stays
     return np.where(ok[lab], g, 0.0).astype(np.float32)
+
+
+def depth_tile(g, shape, vmin=0.2):
+    """the DEPTH tile drawn from the CLEANED depth grid (smooth upsampling, jet colours like the GelSight
+    height map) instead of the sensor's raw depth picture (blocky, with edge specks)"""
+    h, w = shape[:2]
+    if g is None:
+        return np.zeros((h, w, 3), np.uint8)
+    pk = max(float(np.max(g)), vmin)
+    up = cv2.resize(np.clip(g, 0, None).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+    return cv2.applyColorMap((np.clip(up / pk, 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_JET)
 
 
 def decode_grid(gd):
@@ -1338,7 +1351,10 @@ def main():
         if e is None:
             return None
         w3 = e.shape[1] // 3
-        return [e[:, k * w3:(k + 1) * w3] for k in range(3)]
+        t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
+        if "--raw-depth" not in sys.argv:              # depth tile from the cleaned grid
+            t[2] = depth_tile(S.get("g"), t[2].shape)
+        return t
 
     if shot:                                     # a preview without a screen (demo frames)
         for k in range(int(opt(own, "shot-frames", "75"))):

@@ -148,7 +148,10 @@ class Chan:
         if e is None:
             return None
         w3 = e.shape[1] // 3
-        return [e[:, k * w3:(k + 1) * w3] for k in range(3)]
+        t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
+        if self.key == "cs":                           # ChromaSense depth tile from the cleaned grid
+            t[2] = SG.depth_tile(self.S.get("g"), t[2].shape)
+        return t
 
     def status(self, now):
         if now - self.rate_t >= 1.0:
