@@ -17,7 +17,8 @@ Options:
     --usb=camera1            ChromaSense camera          --no-cs / --no-gs   run with one sensor only
     --gel=25x32              ChromaSense gel (mm)        --force-cal=FILE    ChromaSense force curves (MTS)
     --gs-dev=/dev/videoN     GelSight device (default: found by its name 'GelSight Mini')
-    --gs-model=PATH          nnmini.pt (default: ~/GelsightMini/nnmini.pt)        --gs-cpu   no CUDA
+    --gs-model=PATH          nnmini.pt (default: ~/GelsightMini/nnmini.pt)
+    --gs-hz=15               GelSight processing rate (own process, lower priority: the ChromaSense keeps its rate)
     --tab=cs|gs|split        start tab                   --size=1600x900
     -- ...                   everything after '--' goes to run_sensor_dual.py (ChromaSense)
 Keys: 1 / 2 / 3 tabs, s settings, r zero both, space pause, q / Esc quit. Drag the 3-D view to orbit."""
@@ -586,9 +587,10 @@ def main():
         if demo:
             gs_src = GM.GelSightDemo(cs_src if cs_src is not None else SG.Demo(gw, gh), gw, gh)
         else:
-            gs_src = GM.GelSightLive(opt(own, "gs-dev", None), os.path.expanduser(opt(own, "gs-model", "") or "") or None,
-                                     gpu="--gs-cpu" not in own, sign=cfg["gs"]["sign"], rel=cfg["gs"]["rel"])
-            gs_src.cmin = cfg["gs"]["cmin"]
+            gs_src = GM.GelSightProcess(hz=opt(own, "gs-hz", 15.0, float), dev=opt(own, "gs-dev", None),
+                                        model=os.path.expanduser(opt(own, "gs-model", "") or "") or None,
+                                        sign=cfg["gs"]["sign"], rel=cfg["gs"]["rel"])
+            gs_src.set("cmin", cfg["gs"]["cmin"])
         ggw, ggh = gs_src.gw, gs_src.gh
         chans.append(Chan("gs", "GelSight Mini", COL_GS, gs_src, None,
                           ggw, ggh, views["gs"], "demo" if demo else str(gs_src.dev)))
@@ -640,7 +642,9 @@ def main():
         for ch in chans:
             if ch.key == "gs":
                 for a in ("sign", "rel", "cmin"):
-                    if hasattr(ch.src, a) or a == "cmin":
+                    if hasattr(ch.src, "set"):
+                        ch.src.set(a, cfg["gs"][a])
+                    else:
                         setattr(ch.src, a, cfg["gs"][a])
             ch.S["surf_img"] = None
         if fld == "link" and len(chans) == 2:

@@ -315,13 +315,15 @@ class GelSightLive:
         if self.dev is None:
             self.status = "GelSight Mini not found - plug it in"
             return False
-        cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2) if isinstance(self.dev, str) else cv2.VideoCapture(self.dev)
+        is_file = isinstance(self.dev, str) and self.dev.lower().endswith((".mp4", ".avi", ".mkv"))   # recorded test
+        cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2) if isinstance(self.dev, str) and not is_file \
+            else cv2.VideoCapture(self.dev)
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))   # the Mini only has 3280x2464 MJPG 25 fps
         cap.set(cv2.CAP_PROP_FPS, self.fps_req)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)                     # always the newest frame (no lag)
         # take the JPEG bytes and decode them at 1/4 size ourselves (820 x 616): full 8-Mpx decoding is slow
         # on the Jetson CPU, and we only need 320 x 240; an empty / broken JPEG is then just a skipped frame
-        self.raw = bool(cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)) and not getattr(self, "no_raw", False)
+        self.raw = (not is_file) and bool(cap.set(cv2.CAP_PROP_CONVERT_RGB, 0))
         if not cap.isOpened():
             self.status = f"cannot open {self.dev}"
             return False
@@ -334,6 +336,8 @@ class GelSightLive:
         if self.cap is not None:
             try:
                 ok, fr = self.cap.read()
+                if self.dev and str(self.dev).endswith((".mp4", ".avi", ".mkv")):
+                    time.sleep(0.03)                                      # a test file: play at ~25 fps
                 fr = fr if ok and fr is not None and fr.size else None
                 if fr is not None and (fr.ndim == 1 or fr.shape[0] == 1 or (fr.ndim == 2 and fr.shape[1] == 1)):
                     fr = cv2.imdecode(fr.reshape(-1), cv2.IMREAD_REDUCED_COLOR_4)   # raw JPEG -> 1/4 size
@@ -396,6 +400,10 @@ class GelSightLive:
             if fr is None:
                 continue
             now = time.monotonic()
+            if now - getattr(self, "_t_last", 0.0) < 1.0 / float(getattr(self, "hz", 15.0)) and self.zero_req is False \
+                    and getattr(self, "_zero_done", False):
+                continue                                    # rate cap: leave CPU for the ChromaSense
+            self._t_last = now
             tq = [t for t in tq if now - t < 1.0] + [now]
             t_p = time.monotonic()
             img = crop_mini(fr)
@@ -408,6 +416,7 @@ class GelSightLive:
                 n_zero += 1
                 ref_img = img.copy()
                 if n_zero == 20:
+                    self._zero_done = True
                     self.status = "ready" if self.net else "no depth model"
                 continue
             d = (dm - z_acc / n_zero) * MMPP
@@ -472,3 +481,89 @@ class GelSightDemo:
         sy = cs.f.get("shear_y", 0) * self.cgw / 240 / MMPP
         img = self._image(d_s, sx, sy)
         self.post(self, img, d, time.monotonic() if now is None else now, 25.0, self.ref)
+
+
+# ------------------------------------------------------------------------------------------------ own process
+def _worker(q_out, q_cmd, kw):
+    """runs GelSightLive in its OWN process (lower priority): the GelSight's camera decoding and depth
+    reconstruction then never slow down the GUI or the ChromaSense"""
+    try:
+        os.nice(int(kw.pop("nice", 5)))
+    except (OSError, AttributeError):
+        pass
+    hz = kw.pop("hz", 15.0)
+    src = GelSightLive(**kw)
+    src.hz = hz
+    last_st = 0.0
+    while True:
+        while not q_cmd.empty():
+            c = q_cmd.get()
+            if c[0] == "quit":
+                src.close()
+                return
+            if c[0] == "key":
+                src.key(c[1])
+            elif c[0] == "set":
+                setattr(src, c[1], c[2])
+        now = time.monotonic()
+        if src.new_f:
+            src.new_f = False
+            ev, src.events = list(src.events), []
+            msg = dict(A=src.A, g=src.g, f=src.f, emb=src.emb, events=ev, status=src.status, dev=src.dev)
+            if q_out.full():
+                try:
+                    q_out.get_nowait()                     # drop the older one: always the newest
+                except Exception:
+                    pass
+            q_out.put(msg)
+            last_st = now
+        elif now - last_st > 0.5:                          # status only (zeroing / reconnecting)
+            if not q_out.full():
+                q_out.put(dict(status=src.status, dev=src.dev))
+            last_st = now
+        time.sleep(0.005)
+
+
+class GelSightProcess:
+    """the GelSight Mini in a separate process; same attributes as GelSightLive for the GUI"""
+
+    def __init__(self, hz=15.0, **kw):
+        import multiprocessing as mp
+        ctx = mp.get_context("spawn")
+        self.q_out, self.q_cmd = ctx.Queue(maxsize=2), ctx.Queue()
+        self.p = ctx.Process(target=_worker, args=(self.q_out, self.q_cmd, dict(kw, hz=hz)), daemon=True)
+        self.p.start()
+        self.gw, self.gh = W_IMG * MMPP, H_IMG * MMPP
+        self.emb, self.f, self.g, self.A, self.events, self.new_f = None, {}, None, {}, [], False
+        self.status, self.dev = "starting", kw.get("dev") or find_device()
+        self.stop = False
+        threading.Thread(target=self._rx, daemon=True).start()
+
+    def _rx(self):
+        while not self.stop:
+            try:
+                m = self.q_out.get(timeout=0.5)
+            except Exception:
+                continue
+            self.status, self.dev = m.get("status", self.status), m.get("dev", self.dev)
+            if "A" in m:
+                self.A, self.g, self.f, self.emb = m["A"], m["g"], m["f"], m["emb"]
+                self.events.extend(m["events"])
+                del self.events[:-40]
+                self.new_f = True
+
+    def key(self, k):
+        self.q_cmd.put(("key", k))
+
+    def set(self, name, val):
+        self.q_cmd.put(("set", name, val))
+
+    def close(self):
+        self.stop = True
+        try:
+            self.q_cmd.put(("quit",))
+            self.p.join(2.0)
+        except Exception:
+            pass
+        if self.p.is_alive():
+            self.p.terminate()
