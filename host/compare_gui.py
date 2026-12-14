@@ -242,7 +242,7 @@ def draw_half(img, ch, x0, y0, w, h, zref):
     si = S.get("surf_img")
     sw_, sh_ = w - 40, s_h - 32
     if si is None or si.shape[:2] != (sh_, sw_):
-        si = surface3d(S.get("g"), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
+        si = surf(S.get("g"), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
         flush(si)
         S["surf_img"] = si
     img[y + 26:y + 26 + sh_, x0 + 20:x0 + 20 + sw_] = si
@@ -329,7 +329,7 @@ def gs_surface(img, ch, x, y, w, h, zref, right="drag = orbit   wheel = zoom"):
     si = S.get("surf_img")
     sw_, sh_ = w - 12, h - 32
     if si is None or si.shape[:2] != (sh_, sw_):
-        si = surface3d(S.get("g"), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
+        si = surf(S.get("g"), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
         flush(si)
         S["surf_img"] = si
     img[y + 26:y + 26 + sh_, x + 6:x + 6 + sw_] = si
@@ -428,6 +428,15 @@ def draw_gs_half(img, ch, x0, y0, w, h, zref):
     y += 2 * 62
     for i, (t, v, sub) in enumerate(gs_markers(A)):
         card(img, x0 + 14 + i * (third + 8), y, third, 68, t, v, sub, 17)
+
+
+def surf(g, w, h, view, gw, gh, zref=None):
+    """sensor_gui.surface3d (unchanged) - with zref, both sensors' reliefs get the same height scale
+    (surface3d scales the relief to its own peak, so the view's exaggeration is scaled instead)"""
+    if zref and g is not None:
+        pk = max(float(np.max(g)), 0.05)
+        view = dict(view, ex=view["ex"] * pk / max(float(zref), 0.05))
+    return surface3d(g, w, h, view, gw, gh)
 
 
 def fmt(v, f="{:.2f}"):
@@ -535,7 +544,6 @@ def draw_all(G, chans, W, H, cfg, now):
             text(img, f"{dict(TABS)[G['tab']]} is off (started with --no-{G['tab']})", (W // 2, H // 2), 18, FAINT,
                  "m", "ms")
         else:
-            ch.S["zref"] = None
             if ch.key == "gs":
                 draw_gs_full(img, ch, W, H)
             else:

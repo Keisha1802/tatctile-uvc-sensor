@@ -445,7 +445,7 @@ class Analysis:
 
 
 # ------------------------------------------------------------------------------------------------ 3-D view
-def surface3d(g, w, h, view, gw=25.0, gh=32.0, zref=None):
+def surface3d(g, w, h, view, gw=25.0, gh=32.0):
     """the depth grid as a lit 3-D relief (contact depth drawn UP = +Z, coloured by depth), with a floor grid, the gel outline and an XYZ
     axis gizmo; 'mesh' adds the wireframe. Painter's algorithm."""
     img = np.full((h, w, 3), PANEL, np.uint8)
@@ -477,8 +477,6 @@ def surface3d(g, w, h, view, gw=25.0, gh=32.0, zref=None):
     X = (xs / (C - 1) - 0.5)
     Y = (ys / (R - 1) - 0.5) * (gh / gw)
     pk = float(g.max())
-    if zref:                                           # a fixed height scale (to compare two sensors)
-        pk = max(float(zref), 1e-6)
     Z = g / max(pk, 0.05) * 0.22 * view["ex"]          # imprint drawn upward (relief)
     u, v, zv = proj(X, Y, Z)
     # gel side walls down to the floor (thin slab)
@@ -640,7 +638,7 @@ def draw_simple(img, S, A, W, H, HB):
     panel(img, 10, s_y, LW - 10, s_h, "3-D CONTACT SURFACE", "drag = orbit   wheel = zoom")
     si = S.get("surf_img")
     if si is None or si.shape[:2] != (s_h - 34, LW - 22):
-        si = surface3d(S.get("g"), LW - 22, s_h - 34, S["view"], S["gw"], S["gh"], S.get("zref"))
+        si = surface3d(S.get("g"), LW - 22, s_h - 34, S["view"], S["gw"], S["gh"])
         flush(si)
         S["surf_img"] = si
     img[s_y + 28:s_y + 28 + si.shape[0], 16:16 + si.shape[1]] = si
