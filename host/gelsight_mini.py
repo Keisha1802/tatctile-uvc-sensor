@@ -40,7 +40,12 @@ def find_model(path=None):
 
 
 def find_device(name="GelSight Mini"):
-    """/dev/videoN of the GelSight Mini (by its V4L2 name); None if not found"""
+    """the GelSight Mini's capture node: /dev/v4l/by-id/...GelSight...index0 (stable), else /dev/videoN by its
+    V4L2 name; None if not found"""
+    import glob
+    ids = sorted(glob.glob("/dev/v4l/by-id/*GelSight*index0")) or sorted(glob.glob("/dev/v4l/by-id/*Gel*index0"))
+    if ids:
+        return os.path.realpath(ids[0])
     best = None
     try:
         for d in sorted(os.listdir("/sys/class/video4linux")):
@@ -318,11 +323,11 @@ class GelSightLive:
         is_file = isinstance(self.dev, str) and self.dev.lower().endswith((".mp4", ".avi", ".mkv"))   # recorded test
         cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2) if isinstance(self.dev, str) and not is_file \
             else cv2.VideoCapture(self.dev)
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))   # the Mini only has 3280x2464 MJPG 25 fps
-        cap.set(cv2.CAP_PROP_FPS, self.fps_req)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)                     # always the newest frame (no lag)
-        # take the JPEG bytes and decode them at 1/4 size ourselves (820 x 616): full 8-Mpx decoding is slow
-        # on the Jetson CPU, and we only need 320 x 240; an empty / broken JPEG is then just a skipped frame
+        # NO format / fps / buffer settings: like gsdevice.py (the GelSight's own code), the camera is opened
+        # as it is (its only mode: 3280x2464 MJPG 25 fps); changing them may upset its firmware
+        if os.environ.get("GS_SET_FPS"):
+            cap.set(cv2.CAP_PROP_FPS, self.fps_req)
+        # take the JPEG bytes and decode them at 1/4 size ourselves (820 x 616): this flag is OpenCV-side only
         self.raw = (not is_file) and bool(cap.set(cv2.CAP_PROP_CONVERT_RGB, 0))
         if not cap.isOpened():
             self.status = f"cannot open {self.dev}"
