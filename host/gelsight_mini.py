@@ -217,20 +217,60 @@ class GelSightLive:
                 self.status = f"no depth model ({type(e).__name__}: {e})"
         else:
             self.status = "nnmini.pt not found (--gs-model=...)"
-        self.cap = None
-        if self.dev is not None:
-            self.cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2) if isinstance(self.dev, str) else cv2.VideoCapture(self.dev)
-            self.cap.set(cv2.CAP_PROP_FPS, fps)
-            if not self.cap.isOpened():
-                self.status = f"cannot open {self.dev}"
-                self.cap = None
-        else:
-            self.status = "GelSight Mini not found"
+        self.fps_req, self.dev_arg, self.cap = fps, dev, None
+        self._open()
         print(f"[GELSIGHT] device {self.dev}  model {self.model}  -> {self.status}", flush=True)
         self.zero_req = True
+        self.proc_ms, self.n_reconnect = 0.0, 0
         self.th = threading.Thread(target=self._run, daemon=True)
+        self.th.start()                     # also without a camera: it keeps looking for it (unplug / replug)
+
+    def _open(self):
+        """(re)open the camera; the device is looked up again by name (its /dev/videoN can change)"""
+        try:
+            if self.cap is not None:
+                self.cap.release()
+        except Exception:
+            pass
+        self.cap = None
+        self.dev = self.dev_arg or find_device()
+        if self.dev is None:
+            self.status = "GelSight Mini not found - plug it in"
+            return False
+        cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2) if isinstance(self.dev, str) else cv2.VideoCapture(self.dev)
+        cap.set(cv2.CAP_PROP_FPS, self.fps_req)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)                     # always the newest frame (no lag)
+        if not cap.isOpened():
+            self.status = f"cannot open {self.dev}"
+            return False
+        self.cap = cap
+        return True
+
+    def _read(self):
+        """one frame, or None; a broken / unplugged camera is reopened (it re-zeroes after that)"""
+        fr = None
         if self.cap is not None:
-            self.th.start()
+            try:
+                ok, fr = self.cap.read()
+                fr = fr if ok and fr is not None and fr.size else None
+            except cv2.error:                                     # an empty / broken MJPEG frame
+                fr = None
+        if fr is not None:
+            self._fails = 0
+            return fr
+        self._fails = getattr(self, "_fails", 0) + 1
+        if self._fails >= 15 or self.cap is None:
+            self.status = "camera lost - reconnecting ..."
+            print(f"[GELSIGHT] camera lost ({self.dev}) - reconnecting", flush=True)
+            time.sleep(1.0)
+            if self._open():
+                self.n_reconnect += 1
+                self.zero_req = True
+                print(f"[GELSIGHT] reconnected: {self.dev}", flush=True)
+            self._fails = 0
+        else:
+            time.sleep(0.02)
+        return None
 
     # ---- interface used by the GUI
     def key(self, k):
@@ -263,12 +303,12 @@ class GelSightLive:
         sh_prev = None
         tq = []
         while not self.stop:
-            ok, fr = self.cap.read()
-            if not ok:
-                time.sleep(0.01)
+            fr = self._read()
+            if fr is None:
                 continue
             now = time.monotonic()
             tq = [t for t in tq if now - t < 1.0] + [now]
+            t_p = time.monotonic()
             img = crop_mini(fr)
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
             small = cv2.resize(gray, (160, 120))
@@ -281,7 +321,7 @@ class GelSightLive:
                 n_zero += 1
                 ref_gray = small.copy()
                 if n_zero == 20:
-                    self.status = f"ready ({self.net.dev if self.net else 'no depth'})"
+                    self.status = "ready" if self.net else "no depth model"
                 continue
             d = (dm - z_acc / n_zero) * MMPP
             sg = float(self.sign)
@@ -338,6 +378,10 @@ class GelSightLive:
             self.emb = np.hstack(tiles)
             self.f, self.g = f, (g if contact else np.zeros_like(g))
             self.events.extend(ev)
+            self.proc_ms = 0.8 * self.proc_ms + 0.2 * 1000 * (time.monotonic() - t_p)
+            if not self.status.startswith(("zeroing", "camera lost")):
+                self.status = ("NO DEPTH MODEL  ·  " if self.net is None else "") + f"proc {self.proc_ms:.0f} ms" + (f"  ·  reconnects {self.n_reconnect}"
+                                                                if self.n_reconnect else "")
             self.new_f = True
 
 
