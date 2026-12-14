@@ -560,21 +560,19 @@ def _pad_draw(img, x, y, w, h, A, gw, gh):
     if A.get("contact"):
         cv2.circle(img, (int(cx), int(cy)), 4, TXT, -1, cv2.LINE_AA)
         if A["shear"] > 0.02:
-            # shear arrow: SOLID, from the contact centre; reaches the pad edge at 0.2 mm (min 45 %)
+            # shear arrow: clean and moderate - 30 % of the pad radius at rest, 60 % at >= 0.3 mm; value at the tip
             ux, uy = A["shear_x"] / A["shear"], A["shear_y"] / A["shear"]
-            reach = 0.5 * min(w, h) - 6
-            L = reach * float(np.clip(A["shear"] / 0.2, 0.45, 1.0))
-            sw_, hl, hw = max(5.0, L * 0.09), max(14.0, L * 0.28), max(12.0, L * 0.2)
-            nx_, ny_ = -uy, ux
-            bx_, by_ = cx + ux * (L - hl), cy + uy * (L - hl)
-            poly = np.array([[cx + nx_ * sw_, cy + ny_ * sw_], [bx_ + nx_ * sw_, by_ + ny_ * sw_],
-                             [bx_ + nx_ * hw, by_ + ny_ * hw], [cx + ux * L, cy + uy * L],
-                             [bx_ - nx_ * hw, by_ - ny_ * hw], [bx_ - nx_ * sw_, by_ - ny_ * sw_],
-                             [cx - nx_ * sw_, cy - ny_ * sw_]], np.int32)
-            ov = img.copy()
-            cv2.fillPoly(ov, [poly], ORANGE, cv2.LINE_AA)
-            cv2.addWeighted(ov, 0.85, img, 0.15, 0, img)
-            cv2.polylines(img, [poly], True, tint(ORANGE, 1.0) if not DARK else ORANGE, 1, cv2.LINE_AA)
+            reach = 0.5 * min(w, h)
+            L = reach * (0.30 + 0.30 * float(np.clip(A["shear"] / 0.3, 0.0, 1.0)))
+            ex_, ey_ = cx + ux * L, cy + uy * L
+            cv2.arrowedLine(img, (int(cx), int(cy)), (int(ex_), int(ey_)), ORANGE, 3, cv2.LINE_AA, tipLength=0.22)
+            lab = (f"{A['shear_force']:.2f} N" if A.get("shear_force") is not None else f"{A['shear']:.2f} mm")
+            tw_ = text_w(lab, 13, "b") + 14
+            lx = int(np.clip(ex_ + (10 if ux >= 0 else -10 - tw_), x + 4, x + w - tw_ - 4))
+            ly = int(np.clip(ey_ - 10, y + 4, y + h - 24))
+            rrect(img, (lx, ly), (lx + tw_, ly + 20), PANEL, 9)
+            rrect(img, (lx, ly), (lx + tw_, ly + 20), ORANGE, 9, fill=False)
+            text(img, lab, (lx + tw_ // 2, ly + 15), 13, ORANGE, "b", "ms")
             lab = f"{A['shear']:.2f} mm" + (f" · {A['shear_force']:.2f} N" if A.get("shear_force") is not None
                                             else "")
             text(img, "shear  " + lab, (x + 10, y + h - 10), 12, ORANGE, "b")
