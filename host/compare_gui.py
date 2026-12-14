@@ -333,9 +333,9 @@ def gs_tiles(img, ch, x, y, tw, th, which=(0, 2), gap=8):
     if len(which) == 2:                                     # keep tile index -> box (paste_tiles zips them)
         b = S["tile_boxes"]
         S["tile_boxes"] = [b[0], None, b[1]]
-    elif len(which) == 3:
-        b = S["tile_boxes"]
-        S["tile_boxes"] = [b[0], None, b[2]]
+    elif len(which) == 3:                                   # -> tile index order (0 camera, 1 -, 2 height map)
+        b = dict(zip(which, S["tile_boxes"]))
+        S["tile_boxes"] = [b.get(0), None, b.get(2)]
 
 
 def gs_surface(img, ch, x, y, w, h, zref, right="drag = orbit   wheel = zoom"):
@@ -433,7 +433,7 @@ def draw_gs_half(img, ch, x0, y0, w, h, zref):
     y = y0 + 40
     tw = (w - 28 - 2 * 6) // 3
     th = int(tw * 0.70)
-    gs_tiles(img, ch, x0 + 14, y, tw, th, which=(0, None, 2), gap=6)   # aligned with camera / - / depth
+    gs_tiles(img, ch, x0 + 14, y, tw, th, which=(0, 2, None), gap=6)   # side by side; 3rd slot empty
     y += th + 34
     bottom = 12 + 48 + 46 + (2 * 60 + 2) + 16             # = the ChromaSense numbers + slip + shape rows
     s_h = y0 + h - bottom - y
