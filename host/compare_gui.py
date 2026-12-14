@@ -345,6 +345,9 @@ def gs_numbers(A):
 
 
 def gs_markers(A):
+    if not A.get("n_ref"):
+        return [("MARKER DISPLACEMENT", "no markers", "none found on this gel"), ("SHIFT  x, y", "–", ""),
+                ("ROTATION", "–", "")]
     return [("MARKER DISPLACEMENT", f"{A.get('disp_mean', 0):.3f} mm", f"max {A.get('disp_max', 0):.3f} mm"),
             ("SHIFT  x, y", f"{A.get('shift_x', 0):+.3f}, {A.get('shift_y', 0):+.3f}", "mm, mean of all markers"),
             ("ROTATION", f"{A.get('twist', 0):+.2f}°", "fit of all markers")]

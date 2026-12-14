@@ -404,6 +404,24 @@ class GelSightLive:
         gx[~vm], gy[~vm] = 0.0, 0.0                    # dark, vignetted border: no slope (no corner noise)
         return poisson_dct(gx, gy)
 
+    @staticmethod
+    def _detrend(d, vm):
+        """remove a tilted plane (a + b x + c y), fitted robustly to the gel AWAY from the contact: a brightness /
+        exposure change since zeroing gives a constant slope everywhere, which integrates into a ramp"""
+        ys, xs = np.nonzero(vm[::4, ::4])
+        z = d[::4, ::4][ys, xs].astype(np.float64)
+        X = np.column_stack([np.ones_like(z), xs * 4.0 / W_IMG, ys * 4.0 / H_IMG])
+        keep = np.ones(len(z), bool)
+        for _ in range(3):                              # drop the contact (and outliers), refit
+            coef, *_ = np.linalg.lstsq(X[keep], z[keep], rcond=None)
+            r = z - X @ coef
+            s_ = 1.4826 * np.median(np.abs(r[keep] - np.median(r[keep]))) + 1e-6
+            keep = np.abs(r) < 2.5 * s_
+            if keep.sum() < 30:
+                break
+        yy, xx = np.mgrid[0:H_IMG, 0:W_IMG].astype(np.float32)
+        return d - (coef[0] + coef[1] * xx / W_IMG + coef[2] * yy / H_IMG).astype(np.float32)
+
     def _valid(self):
         """the usable gel area: a rounded rectangle 'edge' px inside the image (the corners of the Mini's
         image are dark and give noisy normals, which the integration spreads into the height map)"""
@@ -452,7 +470,7 @@ class GelSightLive:
                 sg = 1.0 if d.max() >= -d.min() else -1.0
             d = cv2.GaussianBlur((sg * d).astype(np.float32), (0, 0), 1.5)
             vm = self._valid()
-            d -= float(np.median(d[vm]))                # the flat (untouched) gel at 0: no overall drift
+            d = self._detrend(d, vm)                    # the flat (untouched) gel at 0: no tilt / ramp
             d[~vm] = 0.0
             dp = getattr(self, "_d_ema", None)          # light temporal smoothing (camera noise)
             d = d if dp is None or dp.shape != d.shape else 0.6 * d + 0.4 * dp
