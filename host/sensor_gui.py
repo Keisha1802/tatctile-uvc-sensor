@@ -339,8 +339,8 @@ class Analysis:
         self.z_base = getattr(self, "z_base", 0.1)
         # GROSS: the sensor's slip flag, OR a clear slide seen by any cue (score >= half the sensor threshold,
         # shear moving >= 0.35 mm/s, or drifted >= 0.35 mm since the grip settled). Held 0.5 s so it is seen.
-        # INCIPIENT: a smaller cue that lasts >= 0.25 s (one noisy frame is not a slip)
-        inc = c and (z > max(0.3, 2.5 * self.z_base) or rate > 0.15 or drift > 0.2)
+        # INCIPIENT: a smaller cue (the earlier thresholds) that lasts >= 0.15 s (one noisy frame is not a slip)
+        inc = c and (z > max(0.2, 2.0 * self.z_base) or rate > 0.10 or drift > 0.12)
         self.inc_t = (getattr(self, "inc_t", None) or tn) if inc else None
         if not c:
             A["slip_cls"] = "NO CONTACT"
@@ -350,15 +350,15 @@ class Analysis:
             self.gross_until = tn + 0.5
         elif tn < getattr(self, "gross_until", 0.0):
             A["slip_cls"] = "GROSS SLIP"
-        elif inc and tn - self.inc_t >= 0.25:
+        elif inc and tn - self.inc_t >= 0.15:
             A["slip_cls"] = "INCIPIENT SLIP"
         else:
             A["slip_cls"] = "STICK"
         if A["slip_cls"] == "STICK" and c:
             self.z_base = 0.97 * self.z_base + 0.03 * min(z, 0.5)
-        # the object holds still again (shear not moving for 1 s): that is the new settled grip -> drift 0
-        self.still_t = (getattr(self, "still_t", None) or tn) if c and rate < 0.04 else None
-        if c and self.still_t is not None and tn - self.still_t > 1.0 and drift > 0.05:
+        # the object holds still again (shear not moving for 0.8 s): that is the new settled grip -> drift 0
+        self.still_t = (getattr(self, "still_t", None) or tn) if c and rate < 0.07 else None
+        if c and self.still_t is not None and tn - self.still_t > 0.8 and drift > 0.05:
             self.s0 = (A["shear_x"], A["shear_y"])
             self.still_t = tn
         if A["slip_cls"] == "GROSS SLIP" and drift > 0.35 and rate < 0.05:
