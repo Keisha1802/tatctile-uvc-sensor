@@ -211,6 +211,30 @@ def opt(args, name, default, typ=str):
     return default
 
 
+def clean_depth(g, keep=0.15, border_frac=0.6):
+    """software clean-up of the ChromaSense depth grid (after the noise floor):
+    - light smoothing (the flow-based depth is blocky at the speckle scale)
+    - only the CONTACT blob(s) stay: small separate specks (< 15 % of the biggest blob), and blobs that lie
+      mostly on the border of the view (edge artefacts of the flow), are removed"""
+    if g is None or not np.any(g > 0):
+        return g
+    g = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 0.6)
+    m = (g > 1e-4).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    if n <= 2:
+        return g
+    areas = st[1:, cv2.CC_STAT_AREA]
+    big = areas.max()
+    R, C = g.shape
+    ok = np.zeros(n, bool)
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        on_border = x == 0 or y == 0 or x + w >= C or y + h >= R
+        ok[i] = a >= keep * big and not (on_border and a < border_frac * big)
+    ok[np.argmax(np.r_[0, areas])] = True                 # the biggest blob always stays
+    return np.where(ok[lab], g, 0.0).astype(np.float32)
+
+
 def decode_grid(gd):
     try:
         rows, cols = int(gd["n"][0]), int(gd["n"][1])
@@ -548,7 +572,7 @@ def surface3d(g, w, h, view, gw=25.0, gh=32.0):
     if g is None:
         g = np.zeros((8, 8), np.float32)
     g = np.clip(cv2.GaussianBlur(np.nan_to_num(g.astype(np.float32)), (0, 0), 0.7), 0, None)
-    C = 40
+    C = 48
     R = max(8, int(round(C * gh / gw)))
     g = np.clip(cv2.resize(g, (C, R), interpolation=cv2.INTER_CUBIC), 0, None)
     ys, xs = np.mgrid[0:R, 0:C].astype(np.float32)
@@ -1064,7 +1088,7 @@ def free_camera(usb):
 class Live:
     """starts the sensor program for ONE camera and receives its camera panel + features"""
 
-    def __init__(self, usb, extra, grid_n=40):
+    def __init__(self, usb, extra, grid_n=64):
         self.emb, self.f, self.g, self.events = None, {}, None, collections.deque(maxlen=20)
         self.new_f = False
         self.es = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1406,7 +1430,7 @@ def main():
                     gp = S.get("_g_ema")
                     g_ = g_ if gp is None or gp.shape != g_.shape else 0.55 * g_ + 0.45 * gp
                     S["_g_ema"] = g_
-                    g_ = np.clip(g_ - NOISE_FLOOR, 0, None)
+                    g_ = clean_depth(np.clip(g_ - NOISE_FLOOR, 0, None))
                     if not S["f"].get("contact"):
                         g_ = np.zeros_like(g_)
                 S["g"] = g_

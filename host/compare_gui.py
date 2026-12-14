@@ -90,7 +90,7 @@ class Chan:
             gp = S.get("_g_ema")
             g = g if gp is None or gp.shape != g.shape else 0.55 * g + 0.45 * gp
             S["_g_ema"] = g
-            g = np.clip(g - float(c.get("noise_floor", 0.0)), 0, None)
+            g = SG.clean_depth(np.clip(g - float(c.get("noise_floor", 0.0)), 0, None))
             if not f.get("contact"):
                 g = np.zeros_like(g)
         S["f"], S["g"] = f, g
