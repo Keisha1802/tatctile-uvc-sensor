@@ -248,6 +248,19 @@ def polygon_sides(c, sx, sy):
     others = np.delete(F[3:9], k - 3)
     if F[k] > 0.035 and F[k] > 1.8 * others.max():
         return k, float(F[k])
+    # 2nd test for IRREGULAR / stretched polygons (a tilted or partly pressed face): the number of vertices
+    # of the simplified hull stays the same over a range of tolerances for a polygon, but keeps changing
+    # for a round outline
+    hp = (p * 20).astype(np.float32).reshape(-1, 1, 2)
+    per = cv2.arcLength(hp, True)
+    ar = cv2.contourArea(hp)
+    ks = []
+    for e in np.linspace(0.02, 0.06, 9):
+        ap = cv2.approxPolyDP(hp, e * per, True)
+        ks.append(len(ap) if cv2.contourArea(ap) > 0.93 * ar else 0)
+    kk = max(set(ks), key=ks.count)
+    if 5 <= kk <= 8 and ks.count(kk) >= 6:
+        return kk, ks.count(kk) / len(ks)
     return 0, float(F[k])
 
 
