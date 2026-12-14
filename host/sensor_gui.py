@@ -941,6 +941,11 @@ class Live:
         ep, fp = self.es.getsockname()[1], self.fs.getsockname()[1]
         cmd = [sys.executable, os.path.join(HERE, "run_sensor_dual.py"), "single", f"--usb={usb}",
                f"--embed={ep}", "--embed-tiles", "--embed-w=1500", f"--udp=127.0.0.1:{fp}", f"--udp-grid={grid_n}"] + extra
+        # one camera only: the sensor's 3-camera defaults (display 10 Hz, depth 7.5 Hz) make the view choppy
+        if not any(a_.startswith("--display-hz=") for a_ in extra):
+            cmd.append("--display-hz=30")
+        if not any(a_.startswith("--depth-hz=") for a_ in extra):
+            cmd.append("--depth-hz=20")
         free_camera(usb)
         print("[SENSOR] starting:", " ".join(cmd[1:]), flush=True)
         # own process group: closing the GUI stops the sensor AND its camera processes together
