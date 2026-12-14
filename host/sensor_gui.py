@@ -435,7 +435,7 @@ def surface3d(g, w, h, view, gw=25.0, gh=32.0):
     if g is None:
         g = np.zeros((8, 8), np.float32)
     g = np.clip(cv2.GaussianBlur(np.nan_to_num(g.astype(np.float32)), (0, 0), 0.7), 0, None)
-    C = 56
+    C = 40
     R = max(8, int(round(C * gh / gw)))
     g = np.clip(cv2.resize(g, (C, R), interpolation=cv2.INTER_CUBIC), 0, None)
     ys, xs = np.mgrid[0:R, 0:C].astype(np.float32)
@@ -460,19 +460,25 @@ def surface3d(g, w, h, view, gw=25.0, gh=32.0):
     shade = np.clip(nrm @ L, 0, 1)
     lut = heat_lut().astype(np.float32)
     gel = np.array([214, 216, 220], np.float32)          # light gel, contact coloured by depth
+    # all quads at once (vectorised): corner points, colour; then one fill per quad, far to near
+    U = np.stack([u[:-1, :-1], u[:-1, 1:], u[1:, 1:], u[1:, :-1]], -1)
+    Vv = np.stack([v[:-1, :-1], v[:-1, 1:], v[1:, 1:], v[1:, :-1]], -1)
+    PTS = np.stack([U, Vv], -1).reshape(-1, 4, 2).astype(np.int32)
+    tq = ((g[:-1, :-1] + g[:-1, 1:] + g[1:, 1:] + g[1:, :-1]) / 4.0 / max(pk, 1e-6)).ravel()
+    sq = ((shade[:-1, :-1] + shade[:-1, 1:] + shade[1:, 1:] + shade[1:, :-1]) / 4.0).ravel()
+    aq = np.clip((tq - 0.03) * 5.0, 0, 1) if pk > 0.02 else np.zeros_like(tq)
+    COL = (gel[None] * (1 - aq[:, None]) + lut[(np.clip(tq, 0, 1) * 255).astype(int)] * aq[:, None]) \
+        * (0.35 + 0.75 * sq[:, None])
+    COL = np.clip(COL, 0, 255).astype(np.uint8)
     keys = (zv[:-1, :-1] + zv[1:, 1:]).ravel()
+    mesh = view.get("mesh")
     for q in np.argsort(-keys):
-        r, cc = divmod(int(q), C - 1)
-        pts = np.array([[u[r, cc], v[r, cc]], [u[r, cc + 1], v[r, cc + 1]],
-                        [u[r + 1, cc + 1], v[r + 1, cc + 1]], [u[r + 1, cc], v[r + 1, cc]]], np.int32)
-        t = float(g[r:r + 2, cc:cc + 2].mean()) / max(pk, 1e-6)
-        s_ = float(shade[r:r + 2, cc:cc + 2].mean())
-        a = float(np.clip((t - 0.03) * 5.0, 0, 1)) if pk > 0.02 else 0.0
-        col = (gel * (1 - a) + lut[int(np.clip(t, 0, 1) * 255)] * a) * (0.35 + 0.75 * s_)
-        col = tuple(int(x) for x in np.clip(col, 0, 255))
-        cv2.fillConvexPoly(img, pts, col, cv2.LINE_AA)
-        if view.get("mesh") and (r % 2 == 0 and cc % 2 == 0):
-            cv2.polylines(img, [pts], True, tuple(int(x * 0.75) for x in col), 1, cv2.LINE_AA)
+        col = (int(COL[q, 0]), int(COL[q, 1]), int(COL[q, 2]))
+        cv2.fillConvexPoly(img, PTS[q], col, cv2.LINE_8)
+        if mesh:
+            r, cc = divmod(int(q), C - 1)
+            if r % 2 == 0 and cc % 2 == 0:
+                cv2.polylines(img, [PTS[q]], True, (col[0] * 3 // 4, col[1] * 3 // 4, col[2] * 3 // 4), 1, cv2.LINE_AA)
     # XYZ gizmo (bottom right), turns with the view
     gx0, gy0, gl = w - 60, h - 50, 30
     for vec, col, lab in (((1, 0, 0), RED, "X"), ((0, 1, 0), GREEN, "Y"), ((0, 0, 1), BLUE, "Z")):
@@ -1250,8 +1256,11 @@ def main():
             if now - t_surf > 0.1 or S.get("surf_img") is None:     # the 3-D surface at 10 Hz
                 t_surf = now
                 S["surf_img"] = None
-            cv2.imshow(WIN, draw(S, W, H))
-            k = cv2.waitKey(30) & 0xFF
+            emb_id = id(src.emb) if not demo else now
+            if emb_id != S.get("_last_emb") or S.get("surf_img") is None or now - S.get("_last_draw", 0) > 0.1:
+                S["_last_emb"], S["_last_draw"] = emb_id, now
+                cv2.imshow(WIN, draw(S, W, H))
+            k = cv2.waitKey(5) & 0xFF
             if k in (27, ord("q")):
                 break
             if k == ord(" "):
