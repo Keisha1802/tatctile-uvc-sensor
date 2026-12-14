@@ -330,7 +330,7 @@ class GelPost:
             src.events.append("touch" if c else "release")
         src.A, src.d = A, d
         hm = cv2.applyColorMap((np.clip(d / max(pk, 0.2), 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_JET)
-        src.emb = np.hstack([cam, hm, hm])
+        src.emb = np.hstack([img, cam, hm])          # camera | camera + marker arrows | height map
         # for the 3-D view and the comparison: depth grid + the ChromaSense-style fields
         g = cv2.resize(np.clip(d, 0, None), (self.grid[1], self.grid[0]), interpolation=cv2.INTER_AREA)
         src.g = g if c else np.zeros_like(g)

@@ -306,23 +306,29 @@ def card(img, x, y, w, h, title, val, sub=None, px=21):
         text(img, sub, (x + 12, y + h - 9), 11, DIM)
 
 
-def gs_tiles(img, ch, x, y, tw, th):
-    """the two GelSight pictures: camera with the marker arrows, and the height map"""
+def gs_tiles(img, ch, x, y, tw, th, which=(1, 2), gap=8):
+    """GelSight pictures: 0 camera, 1 camera with the marker arrows, 2 height map"""
     S, A = ch.S, ch.S["A"]
     tiles = S.get("tiles")
     S["tile_boxes"] = []
-    labs = [("CAMERA  ·  MARKERS (arrows ×5)", f"{A.get('n_markers', 0)}/{A.get('n_ref', 0)} tracked"),
-            ("HEIGHT MAP", f"0 – {max(A.get('peak', 0), 0.2):.2f} mm")]
-    for k, (t, r) in enumerate(labs):
-        xx = x + k * (tw + 8)
-        panel(img, xx, y, tw, th + 30, t, r)
-        box = (xx + 6, y + 26, tw - 12, th - 2)
+    labs = {0: ("CAMERA", None),
+            1: ("MARKERS (arrows ×5)" if len(which) == 3 else "CAMERA  ·  MARKERS (arrows ×5)",
+                f"{A.get('n_markers', 0)}/{A.get('n_ref', 0)}"),
+            2: ("HEIGHT MAP", f"{max(A.get('peak', 0), 0.2):.2f} mm")}
+    for k, idx in enumerate(which):
+        t, r = labs[idx]
+        xx = x + k * (tw + gap)
+        panel(img, xx, y, tw, th + (26 if len(which) == 3 else 30), t, r)
+        box = (xx + (5 if len(which) == 3 else 6), y + 24 if len(which) == 3 else y + 26,
+               tw - (10 if len(which) == 3 else 12), th - 2)
         S["tile_boxes"].append(box)
         if tiles is not None:
-            img[box[1]:box[1] + box[3], box[0]:box[0] + box[2]] = cv2.resize(tiles[k], (box[2], box[3]),
+            img[box[1]:box[1] + box[3], box[0]:box[0] + box[2]] = cv2.resize(tiles[idx], (box[2], box[3]),
                                                                               interpolation=cv2.INTER_AREA)
         else:
-            text(img, "waiting for the GelSight ...", (xx + tw // 2, y + 30 + th // 2), 12, FAINT, "r", "ms")
+            text(img, "waiting ...", (xx + tw // 2, y + 30 + th // 2), 12, FAINT, "r", "ms")
+    if len(which) == 2:
+        S["tile_boxes"] = [None] + S["tile_boxes"]          # keep tile index -> box (paste_tiles zips them)
 
 
 def gs_surface(img, ch, x, y, w, h, zref, right="drag = orbit   wheel = zoom"):
@@ -416,23 +422,36 @@ def draw_gs_half(img, ch, x0, y0, w, h, zref):
          (x0 + 14 + text_w(ch.name.upper(), 15, "b") + 12, y0 + 25), 11, DIM)
     st = A.get("state", "NO CONTACT")
     pill(img, x0 + w - 14, y0 + 26, st, TEAL if st == "PRESS" else DIM, 12, anchor_right=True)
+    # SAME layout as the ChromaSense column (draw_half): 3 tiles, same 3-D panel height, same bottom block
     y = y0 + 40
-    tw = (w - 28 - 8) // 2
-    th = int(tw * 0.62)
-    gs_tiles(img, ch, x0 + 14, y, tw, th)
-    y += th + 38
-    num_h = 2 * 62 + 76
-    s_h = y0 + h - 12 - num_h - 8 - y
+    tw = (w - 28 - 2 * 6) // 3
+    th = int(tw * 0.70)
+    gs_tiles(img, ch, x0 + 14, y, tw, th, which=(0, 1, 2), gap=6)
+    y += th + 34
+    bottom = 12 + 48 + 46 + (2 * 60 + 2) + 16             # = the ChromaSense numbers + slip + shape rows
+    s_h = y0 + h - bottom - y
     gs_surface(img, ch, x0 + 14, y, w - 28, s_h, zref,
                "same height scale as the other sensor" if zref else "own height scale")
     y += s_h + 8
     third = (w - 28 - 16) // 3
     nums = gs_numbers(A)
     for i, (t, v) in enumerate([nums[0], nums[1], nums[2], nums[4], nums[5], nums[3]]):
-        card(img, x0 + 14 + (i % 3) * (third + 8), y + (i // 3) * 62, third, 56, t, v, px=19)
-    y += 2 * 62
+        card(img, x0 + 14 + (i % 3) * (third + 8), y + (i // 3) * 76, third, 70, t, v, px=19)
+    y += 2 * 76
     for i, (t, v, sub) in enumerate(gs_markers(A)):
-        card(img, x0 + 14 + i * (third + 8), y, third, 68, t, v, sub, 17)
+        card(img, x0 + 14 + i * (third + 8), y, third, 76, t, v, sub, 17)
+
+
+def paste_tiles(img, S):
+    """between full redraws: only the camera tiles (boxes may be None = tile not shown)"""
+    tiles, boxes = S.get("tiles"), S.get("tile_boxes")
+    if tiles is None or not boxes:
+        return img
+    for t_, b in zip(tiles, boxes):
+        if b is not None:
+            x, y, w, h = b
+            img[y:y + h, x:x + w] = cv2.resize(t_, (w, h), interpolation=cv2.INTER_AREA)
+    return img
 
 
 def surf(g, w, h, view, gw, gh, zref=None):
@@ -786,7 +805,7 @@ def main():
                 frame = base
                 vis = [c for c in chans if G["tab"] in ("split", c.key)]
                 for ch in vis:
-                    frame = SG.paste_tiles(frame, ch.S)
+                    frame = paste_tiles(frame, ch.S)
             cv2.imshow(WIN, frame)
             pc["gui"] += 1
             pc["draw"] += time.monotonic() - t_d
