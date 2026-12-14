@@ -772,8 +772,15 @@ def main():
             pc["draw"] += time.monotonic() - t_d
             if now - pc["t"] >= 2.0:
                 G["perf"] = dict(gui=pc["gui"] / (now - pc["t"]), draw=1000 * pc["draw"] / max(pc["gui"], 1))
-                print(f"[PERF] gui {G['perf']['gui']:.1f} fps | draw {G['perf']['draw']:.0f} ms | " +
-                      " | ".join(f"{c.name} data {c.rate:.0f}/s" for c in chans), flush=True)
+                parts = []
+                for c in chans:
+                    ne = getattr(c.src, "n_emb", 0)
+                    view = (ne - pc.get("emb_" + c.key, ne)) / (now - pc["t"])
+                    pc["emb_" + c.key] = ne
+                    parts.append(f"{c.name} cam {c.S['A'].get('fps', 0) or 0:.0f} fps, data {c.rate:.0f}/s"
+                                 + (f", view {view:.0f}/s" if c.key == "cs" else ""))
+                print(f"[PERF] gui {G['perf']['gui']:.1f} fps | draw {G['perf']['draw']:.0f} ms | " + " | ".join(parts),
+                      flush=True)
                 pc.update(t=now, gui=0, draw=0.0)
             k = cv2.waitKey(5) & 0xFF
             if k in (27, ord("q")):
