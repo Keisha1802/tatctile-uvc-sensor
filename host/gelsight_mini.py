@@ -365,8 +365,13 @@ class GelSightLive:
             time.sleep(self._wait)
             if self._open():
                 self.n_reconnect += 1
-                self.zero_req = True
-                print(f"[GELSIGHT] reconnected: {self.dev}", flush=True)
+                # keep the zero baseline (same gel, same light): re-zeroing here would take a pressed gel as
+                # "flat" if it reconnects during a press, and the height map would come out wrong / inverted
+                if not getattr(self, "_zero_done", False):
+                    self.zero_req = True
+                self.status = "reconnected"
+                print(f"[GELSIGHT] reconnected: {self.dev}" +
+                      ("" if self.zero_req else " (keeps the zero baseline; 'Zero' to redo)"), flush=True)
             self._fails = 0
         else:
             time.sleep(0.02)
