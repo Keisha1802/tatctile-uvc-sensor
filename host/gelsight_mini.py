@@ -501,7 +501,9 @@ class GelSightLive:
     def _valid(self):
         """the usable gel area: a rounded rectangle 'edge' px inside the image (the corners of the Mini's
         image are dark and give noisy normals, which the integration spreads into the height map)"""
-        e = int(getattr(self, "edge", 14))
+        e = int(getattr(self, "edge", 0))
+        if getattr(self, "_vm_e", None) != e and e <= 0:     # no mask: the whole image
+            self._vm, self._vm_e = np.ones((H_IMG, W_IMG), bool), e
         if getattr(self, "_vm_e", None) != e:
             m = np.zeros((H_IMG, W_IMG), np.uint8)
             r = 40
