@@ -107,7 +107,7 @@ class Chan:
                 A[k] = 0.5 * A[k] + 0.5 * pa[k]
         S["_A_ema"] = {k: A.get(k) for k in keys}
         S["A"] = A
-        for k, v in (("depth", A["depth"]), ("load", A["force"] if A.get("force") is not None else A["volume"]),
+        for k, v in (("depth", A["depth"]), ("load", A["area_mm2"]),
                      ("shear", A["shear"]), ("slip", A["slip_score"])):
             S["hist"][k].append((now, v))
         S["events"] = list(src.events)[-20:]
@@ -255,17 +255,19 @@ def draw_half(img, ch, x0, y0, w, h, zref):
     S["surf_box"] = (x0 + 20, y + 26, x0 + 20 + sw_, y + 26 + sh_)
     y += s_h + 8
     third = (w - 28 - 16) // 3
-    nums = [("LOAD" + (f" · cal {A['force_cal']}" if A.get("force_cal") else ""),
-             f"{A['force']:.2f} N" if A.get("force") is not None else f"{A.get('volume', 0):.1f} mm³"),
-            ("INDENTATION", f"{A.get('depth', 0):.2f} mm"),
+    nums = [("INDENTATION", f"{A.get('depth', 0):.2f} mm"),
             ("CONTACT AREA", f"{A.get('area_mm2', 0):.0f} mm²"),
             ("SHEAR", f"{A.get('shear', 0):.2f} mm" + (f" · {A['shear_force']:.2f} N"
                                                         if A.get("shear_force") is not None else "")),
             ("TWIST", f"{A.get('twist', 0):+.1f}°"),
-            ("CENTRE", f"{A.get('cx_mm', 0):+.1f}, {A.get('cy_mm', 0):+.1f}")]
+            ("CENTRE", f"{A.get('cx_mm', 0):+.1f}, {A.get('cy_mm', 0):+.1f} mm")]
+    half = (3 * third + 16 - 8) // 2                     # (no LOAD card: the force is not reliable yet)
     for i, (t, v) in enumerate(nums):
-        cx_, cy_ = x0 + 14 + (i % 3) * (third + 8), y + (i // 3) * 62
-        panel(img, cx_, cy_, third, 56, t)
+        if i < 3:
+            cx_, cy_, ww = x0 + 14 + i * (third + 8), y, third
+        else:
+            cx_, cy_, ww = x0 + 14 + (i - 3) * (half + 8), y + 62, half
+        panel(img, cx_, cy_, ww, 56, t)
         text(img, v, (cx_ + 12, cy_ + 45), 19, TXT, "b")
     y += num_h + 6
     # slip

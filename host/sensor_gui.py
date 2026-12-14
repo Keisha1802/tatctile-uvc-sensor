@@ -777,17 +777,19 @@ def draw_simple(img, S, A, W, H, HB):
     pill(img, x0 + cw - 14, y + 44, ev, sc_, 11, anchor_right=True)
     y += 72
     third = (cw - 16) // 3
-    nums = [("LOAD" + (f"  ·  cal {A['force_cal']}" if A.get("force_cal") else ""),
-             f"{A['force']:.2f} N" if A.get("force") is not None else f"{A.get('volume', 0):.1f} mm³"),
-            ("INDENTATION", f"{A.get('depth', 0):.2f} mm"),
+    nums = [("INDENTATION", f"{A.get('depth', 0):.2f} mm"),
             ("CONTACT AREA", f"{A.get('area_mm2', 0):.0f} mm²"),
             ("SHEAR", f"{A.get('shear', 0):.2f} mm" + (f" · {A['shear_force']:.2f} N"
-                                                         if A.get("shear_force") is not None else "")),
+                                                        if A.get("shear_force") is not None else "")),
             ("TWIST", f"{A.get('twist', 0):+.1f}°"),
-            ("CENTRE", f"{A.get('cx_mm', 0):+.1f}, {A.get('cy_mm', 0):+.1f}")]
+            ("CENTRE", f"{A.get('cx_mm', 0):+.1f}, {A.get('cy_mm', 0):+.1f} mm")]
+    half = (3 * third + 16 - 8) // 2                     # (no LOAD card: the force is not reliable yet)
     for i, (t, v) in enumerate(nums):
-        cx_, cy_ = x0 + (i % 3) * (third + 8), y + (i // 3) * 66
-        panel(img, cx_, cy_, third, 58, t)
+        if i < 3:
+            cx_, cy_, ww = x0 + i * (third + 8), y, third
+        else:
+            cx_, cy_, ww = x0 + (i - 3) * (half + 8), y + 66, half
+        panel(img, cx_, cy_, ww, 58, t)
         text(img, v, (cx_ + 12, cy_ + 47), 21, TXT, "b")
     y += 2 * 66
     # slip
@@ -859,7 +861,7 @@ def draw_simple(img, S, A, W, H, HB):
     sw_ = (cw - 24 - 12) // 2
     now = time.monotonic()
     for k, (key, lab, col) in enumerate([("depth", "indent mm", GOLD),
-                                         ("load", "load mm³" if A.get("force") is None else "force N", GREEN),
+                                         ("load", "contact area mm²", GREEN),
                                          ("shear", "shear mm", ORANGE), ("slip", "slip score", RED)]):
         xx, yy = x0 + 12 + (k % 2) * (sw_ + 12), sy0 + (k // 2) * 50
         pts = [(t, v) for t, v in S["hist"][key] if now - t <= 10.0]
@@ -1365,7 +1367,7 @@ def main():
             S["f"], S["g"] = src.f, src.g
             S["A"] = an(src.f, src.g, now=k / 25.0)
             now = time.monotonic()
-            for key_, v_ in (("depth", S["A"]["depth"]), ("load", S["A"]["volume"]), ("shear", S["A"]["shear"]),
+            for key_, v_ in (("depth", S["A"]["depth"]), ("load", S["A"]["area_mm2"]), ("shear", S["A"]["shear"]),
                              ("slip", S["A"]["slip_score"])):
                 S["hist"][key_].append((now - (75 - k) / 25.0, v_))
             S["events"] = list(src.events)
@@ -1462,7 +1464,7 @@ def main():
                 S["_A_ema"] = {k_: A.get(k_) for k_ in ("depth", "volume", "force", "area_mm2", "shear", "shear_force",
                                                         "twist", "cx_mm", "cy_mm")}
                 S["A"] = A
-                for key_, v_ in (("depth", A["depth"]), ("load", A["force"] if A["force"] is not None else A["volume"]),
+                for key_, v_ in (("depth", A["depth"]), ("load", A["area_mm2"]),
                                  ("shear", A["shear"]), ("slip", A["slip_score"])):
                     S["hist"][key_].append((now, v_))
                 S["events"] = list(src.events)
