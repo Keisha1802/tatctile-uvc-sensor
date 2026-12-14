@@ -197,6 +197,83 @@ def flow_vis(fl, scale=6.0):
     return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
 
 
+def find_markers(img, thr=70):
+    """dark marker dots (as gs3drecon.find_marker: gray < 70) -> N x 2 centres (x, y) in px"""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    m = (gray < thr).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    n, _, st, cen = cv2.connectedComponentsWithStats(m, 8)
+    keep = (st[1:, cv2.CC_STAT_AREA] >= 6) & (st[1:, cv2.CC_STAT_AREA] <= 400)
+    return cen[1:][keep].astype(np.float32)
+
+
+class GelPost:
+    """what the GelSight Mini is used for: the HEIGHT MAP (peak / mean / min / std in mm, contact area) and
+    MARKER TRACKING (marker displacement from the zeroed gel, rotation). Sets on the source:
+    A (numbers), d (height map mm), emb (camera with marker arrows | height map | -), events, new_f"""
+
+    def __init__(self, grid=(30, 40)):
+        self.grid, self.ref_id, self.ref_pts, self.contact = grid, None, None, False
+
+    def __call__(self, src, img, d, now, fps, ref_img):
+        if ref_img is not None and id(ref_img) != self.ref_id:
+            self.ref_id, self.ref_pts = id(ref_img), find_markers(ref_img)
+        pk = float(d.max())
+        cm = float(getattr(src, "cmin", 0.05))
+        was = self.contact
+        self.contact = c = pk > (cm if not was else 0.7 * cm)
+        m = d > max(0.03, float(getattr(src, "rel", 0.3)) * pk) if c else np.zeros(d.shape, bool)
+        A = dict(contact=c, fps=fps, peak=pk, mean=float(d.mean()), min=float(d.min()), std=float(d.std()),
+                 area_mm2=float(m.sum()) * MMPP * MMPP, cx_mm=0.0, cy_mm=0.0)
+        if c and m.any():
+            yy, xx = np.nonzero(m)
+            w = d[m]
+            A["cx_mm"] = (float((xx * w).sum() / w.sum()) - W_IMG / 2) * MMPP
+            A["cy_mm"] = (float((yy * w).sum() / w.sum()) - H_IMG / 2) * MMPP
+        # markers: nearest current marker to every zeroed one (within 15 px)
+        cur = find_markers(img)
+        cam = img.copy()
+        pairs = np.zeros((0, 4), np.float32)
+        if self.ref_pts is not None and len(self.ref_pts) and len(cur):
+            D = np.linalg.norm(self.ref_pts[:, None, :] - cur[None, :, :], axis=2)
+            j = D.argmin(1)
+            ok = D[np.arange(len(j)), j] < 15
+            pairs = np.hstack([self.ref_pts[ok], cur[j[ok]]])
+        A["n_ref"] = 0 if self.ref_pts is None else len(self.ref_pts)
+        A["n_markers"] = len(pairs)
+        if len(pairs):
+            dv = (pairs[:, 2:] - pairs[:, :2]) * MMPP
+            mag = np.hypot(dv[:, 0], dv[:, 1])
+            A["disp_mean"], A["disp_max"] = float(mag.mean()), float(mag.max())
+            A["shift_x"], A["shift_y"] = float(dv[:, 0].mean()), float(dv[:, 1].mean())
+            ang = 0.0
+            if len(pairs) >= 6:
+                try:
+                    Mx, _ = cv2.estimateAffinePartial2D(np.ascontiguousarray(pairs[:, None, :2], np.float32),
+                                                        np.ascontiguousarray(pairs[:, None, 2:], np.float32),
+                                                        method=cv2.RANSAC, ransacReprojThreshold=2.0)
+                except cv2.error:
+                    Mx = None
+                if Mx is not None:
+                    ang = math.degrees(math.atan2(Mx[1, 0], Mx[0, 0]))
+            A["twist"] = ang
+            for x0, y0, x1, y1 in pairs:                                # arrows x5 so small moves are visible
+                e = (int(x0 + 5 * (x1 - x0)), int(y0 + 5 * (y1 - y0)))
+                cv2.arrowedLine(cam, (int(x0), int(y0)), e, (40, 220, 40), 1, cv2.LINE_AA, tipLength=0.3)
+        else:
+            A.update(disp_mean=0.0, disp_max=0.0, shift_x=0.0, shift_y=0.0, twist=0.0)
+        if was != c:
+            src.events.append("touch" if c else "release")
+        src.A, src.d = A, d
+        hm = cv2.applyColorMap((np.clip(d / max(pk, 0.2), 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_JET)
+        src.emb = np.hstack([cam, hm, hm])
+        # for the 3-D view and the comparison: depth grid + the ChromaSense-style fields
+        g = cv2.resize(np.clip(d, 0, None), (self.grid[1], self.grid[0]), interpolation=cv2.INTER_AREA)
+        src.g = g if c else np.zeros_like(g)
+        src.f = dict(contact=c, depth_max_mm=pk if c else 0.0, area_frac=float(m.mean()), fps=fps)
+        src.new_f = True
+
+
 class GelSightLive:
     """the GelSight Mini as a source with the same interface as sensor_gui.Live (emb, f, g, events, new_f)"""
 
@@ -222,6 +299,7 @@ class GelSightLive:
         print(f"[GELSIGHT] device {self.dev}  model {self.model}  -> {self.status}", flush=True)
         self.zero_req = True
         self.proc_ms, self.n_reconnect = 0.0, 0
+        self.post = GelPost(self.grid)
         self.th = threading.Thread(target=self._run, daemon=True)
         self.th.start()                     # also without a camera: it keeps looking for it (unplug / replug)
 
@@ -298,9 +376,7 @@ class GelSightLive:
         return poisson_dct(gx, gy)
 
     def _run(self):
-        n_zero, z_acc, ref_gray, t_prev = 0, None, None, None
-        score, n_hi, slip, contact = 0.0, 0, False, False
-        sh_prev = None
+        n_zero, z_acc, ref_img = 0, None, None
         tq = []
         while not self.stop:
             fr = self._read()
@@ -310,16 +386,14 @@ class GelSightLive:
             tq = [t for t in tq if now - t < 1.0] + [now]
             t_p = time.monotonic()
             img = crop_mini(fr)
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            small = cv2.resize(gray, (160, 120))
             dm = self._depth(img) if self.net is not None else np.zeros((H_IMG, W_IMG))
             if self.zero_req:
-                self.zero_req, n_zero, z_acc, ref_gray = False, 0, None, None
+                self.zero_req, n_zero, z_acc, ref_img = False, 0, None, None
                 self.status = "zeroing - do not touch"
             if n_zero < 20:                                                  # baseline (no contact)
                 z_acc = dm.copy() if z_acc is None else z_acc + dm
                 n_zero += 1
-                ref_gray = small.copy()
+                ref_img = img.copy()
                 if n_zero == 20:
                     self.status = "ready" if self.net else "no depth model"
                 continue
@@ -327,79 +401,31 @@ class GelSightLive:
             sg = float(self.sign)
             if sg == 0:                                                      # auto: the press is the bigger side
                 sg = 1.0 if d.max() >= -d.min() else -1.0
-            d = sg * d
-            d = cv2.GaussianBlur(d.astype(np.float32), (0, 0), 1.5)
-            pk = float(d.max())
-            thr = max(0.03, float(self.rel) * pk)
-            was = contact
-            cm = float(getattr(self, "cmin", 0.05))
-            contact = pk > (cm if not was else 0.7 * cm)
-            m = (d > thr) if contact else np.zeros_like(d, bool)
-            fl = cv2.calcOpticalFlowFarneback(ref_gray, small, None, 0.5, 3, 15, 3, 5, 1.2, 0)
-            ms = cv2.resize(m.astype(np.uint8), (160, 120), interpolation=cv2.INTER_NEAREST).astype(bool)
-            f = dict(contact=contact, depth_max_mm=pk if contact else 0.0, fps=len(tq) / max(now - tq[0], 1e-3),
-                     E=float(gray.mean()) / 255.0, area_frac=float(m.mean()))
-            if contact and ms.sum() > 5:
-                yy, xx = np.nonzero(m)
-                wts = d[m]
-                cxp, cyp = float((xx * wts).sum() / wts.sum()), float((yy * wts).sum() / wts.sum())
-                f["cx"], f["cy"] = cxp / W_IMG * 2 - 1, cyp / H_IMG * 2 - 1
-                u, v = fl[..., 0][ms], fl[..., 1][ms]
-                sx_mm, sy_mm = float(u.mean()) * 2 * MMPP, float(v.mean()) * 2 * MMPP   # 160 -> 320 px -> mm
-                f["shear_x"], f["shear_y"] = sx_mm * 240 / self.gw, sy_mm * 240 / self.gw
-                ys, xs = np.nonzero(ms)
-                rx, ry = xs - cxp / 2, ys - cyp / 2
-                r2 = rx ** 2 + ry ** 2 + 1e-6
-                f["twist"] = float(np.mean((rx * v - ry * u) / r2))
-                sh = (f["shear_x"], f["shear_y"])
-                if sh_prev is not None and t_prev is not None and now > t_prev:
-                    sp = math.hypot(sh[0] - sh_prev[0], sh[1] - sh_prev[1]) / (now - t_prev)
-                    score = 0.6 * score + 0.4 * sp
-                sh_prev = sh
-            else:
-                f.update(cx=0.0, cy=0.0, shear_x=0.0, shear_y=0.0, twist=0.0)
-                score, sh_prev = 0.0, None
-            n_hi = n_hi + 1 if score > 6.0 else 0
-            ev = []
-            if contact and not was:
-                ev.append("touch")
-            if was and not contact:
-                ev.append("release")
-            if not slip and n_hi >= 3:
-                slip = True
-                ev.append("slip_start")
-            elif slip and score < 3.0:
-                slip = False
-                ev.append("slip_end")
-            f["slip_score"], f["slip"] = score, slip
-            t_prev = now
-            g = cv2.resize(np.clip(d, 0, None), (self.grid[1], self.grid[0]), interpolation=cv2.INTER_AREA)
-            tiles = [img, flow_vis(cv2.resize(fl, (W_IMG, H_IMG)) * 2), heat(np.clip(d, 0, None), max(pk, 0.3))]
-            self.emb = np.hstack(tiles)
-            self.f, self.g = f, (g if contact else np.zeros_like(g))
-            self.events.extend(ev)
+            d = cv2.GaussianBlur((sg * d).astype(np.float32), (0, 0), 1.5)
+            self.post(self, img, d, now, len(tq) / max(now - tq[0], 1e-3), ref_img)
             self.proc_ms = 0.8 * self.proc_ms + 0.2 * 1000 * (time.monotonic() - t_p)
             if not self.status.startswith(("zeroing", "camera lost")):
-                self.status = ("NO DEPTH MODEL  ·  " if self.net is None else "") + f"proc {self.proc_ms:.0f} ms" + (f"  ·  reconnects {self.n_reconnect}"
-                                                                if self.n_reconnect else "")
-            self.new_f = True
+                self.status = ("NO DEPTH MODEL  ·  " if self.net is None else "") + f"proc {self.proc_ms:.0f} ms" + \
+                    (f"  ·  reconnects {self.n_reconnect}" if self.n_reconnect else "")
 
 
 class GelSightDemo:
     """no GelSight: the SAME synthetic presses as sensor_gui.Demo, seen through the GelSight Mini window
-    (the central 20.3 x 15.2 mm of the ChromaSense gel), drawn like a GelSight image (shading + markers).
-    Pass the ChromaSense Demo so both tabs show the same object at the same time."""
+    (the central 20.3 x 15.2 mm of the ChromaSense gel), drawn like a GelSight image (shading + markers),
+    then through the same GelPost as the real sensor. Pass the ChromaSense Demo (stepped first)."""
 
     def __init__(self, cs_demo, cs_gw=25.0, cs_gh=32.0, grid=(30, 40)):
         self.cs, self.cgw, self.cgh, self.grid = cs_demo, cs_gw, cs_gh, grid
         self.gw, self.gh = W_IMG * MMPP, H_IMG * MMPP
         self.t0 = cs_demo.t0
-        self.events, self.f, self.g, self.emb, self.new_f, self.was = [], {}, None, None, False, False
-        self.status = None
+        self.events, self.f, self.g, self.emb, self.new_f, self.A, self.d = [], {}, None, None, False, {}, None
+        self.status, self.cmin, self.rel = None, 0.05, 0.3
         yy, xx = np.mgrid[0:H_IMG, 0:W_IMG].astype(np.float32)
-        base = np.dstack([150 + 40 * (xx / W_IMG), 140 + 30 * (yy / H_IMG), 120 + 20 * (1 - xx / W_IMG)])
-        self.base = base.astype(np.float32)
+        self.base = np.dstack([150 + 40 * (xx / W_IMG), 140 + 30 * (yy / H_IMG),
+                               120 + 20 * (1 - xx / W_IMG)]).astype(np.float32)
         self.rng = np.random.default_rng(3)
+        self.post = GelPost(grid)
+        self.ref = self._image(np.zeros((H_IMG, W_IMG), np.float32), 0, 0)
 
     def key(self, k):
         pass
@@ -407,54 +433,29 @@ class GelSightDemo:
     def close(self):
         pass
 
+    def _image(self, d_s, sx_px, sy_px):
+        gy, gx = np.gradient(d_s / MMPP)
+        img = np.clip(self.base + np.dstack([gx * 900, gy * 900, -(gx + gy) * 500]), 0, 255).astype(np.uint8)
+        for yv in np.arange(18, H_IMG, 30):
+            for xv in np.arange(18, W_IMG, 30):
+                w = float(np.clip(d_s[int(yv), int(xv)] / 0.1, 0, 1))
+                p = (int(xv + sx_px * (0.3 + 0.7 * w) - gx[int(yv), int(xv)] * 30),
+                     int(yv + sy_px * (0.3 + 0.7 * w) - gy[int(yv), int(xv)] * 30))
+                cv2.circle(img, p, 4, (25, 25, 25), -1, cv2.LINE_AA)
+        return img
+
     def step(self, now=None):
-        cs = self.cs                                     # the ChromaSense demo must have been stepped already
+        cs = self.cs
         g_cs = cs.g if cs.g is not None else np.zeros((40, 32), np.float32)
         R, C = g_cs.shape
-        # GelSight window in ChromaSense mm, centred on the gel
         x0, y0 = (self.cgw - self.gw) / 2, (self.cgh - self.gh) / 2
         mx = (x0 + (np.arange(W_IMG) + 0.5) * MMPP) / self.cgw * C - 0.5
         my = (y0 + (np.arange(H_IMG) + 0.5) * MMPP) / self.cgh * R - 0.5
         MX, MY = np.meshgrid(mx.astype(np.float32), my.astype(np.float32))
         d = cv2.remap(g_cs.astype(np.float32), MX, MY, cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT)
-        d = np.clip(cv2.GaussianBlur(d, (0, 0), 2.0), 0, None) * 1.08           # a slightly stiffer gel reads deeper
-        d_s = d.copy()                                                          # smooth copy for the shading / flow
-        d = d + self.rng.normal(0, 0.004, d.shape).astype(np.float32)
-        pk = float(d.max())
-        c = pk > 0.05
-        m = d > max(0.03, 0.3 * pk) if c else np.zeros_like(d, bool)
-        f = dict(contact=c, depth_max_mm=pk if c else 0.0, area_frac=float(m.mean()), fps=25.0, E=0.6)
-        sh_mm = (cs.f.get("shear_x", 0) * self.cgw / 240, cs.f.get("shear_y", 0) * self.cgw / 240)
-        if c:
-            yy, xx = np.nonzero(m)
-            w_ = d[m]
-            cxp, cyp = float((xx * w_).sum() / w_.sum()), float((yy * w_).sum() / w_.sum())
-            f.update(cx=cxp / W_IMG * 2 - 1, cy=cyp / H_IMG * 2 - 1,
-                     shear_x=sh_mm[0] * 240 / self.gw, shear_y=sh_mm[1] * 240 / self.gw,
-                     twist=float(cs.f.get("twist", 0)), slip_score=float(cs.f.get("slip_score", 0)) * 0.9,
-                     slip=bool(cs.f.get("slip")))
-        else:
-            f.update(cx=0.0, cy=0.0, shear_x=0.0, shear_y=0.0, twist=0.0, slip_score=0.0, slip=False)
-        if c and not self.was:
-            self.events.append("touch")
-        if self.was and not c:
-            self.events.append("release")
-        self.was = c
-        # a GelSight-like image: base colour + shading from the surface slope + dark markers moved by shear
-        gy, gx = np.gradient(d_s / MMPP)
-        img = self.base + np.dstack([gx * 900, gy * 900, -(gx + gy) * 500])
-        img = np.clip(img, 0, 255).astype(np.uint8)
-        sx_px, sy_px = sh_mm[0] / MMPP, sh_mm[1] / MMPP
-        for yv in np.arange(18, H_IMG, 30):
-            for xv in np.arange(18, W_IMG, 30):
-                inside = d[int(yv), int(xv)] > 0.03
-                p = (int(xv + (sx_px if inside else 0.25 * sx_px)), int(yv + (sy_px if inside else 0.25 * sy_px)))
-                cv2.circle(img, p, 4, (25, 25, 25), -1, cv2.LINE_AA)
-        fl = np.zeros((H_IMG, W_IMG, 2), np.float32)
-        if c:
-            wgt = np.clip(d / max(pk, 1e-6), 0, 1)
-            fl[..., 0], fl[..., 1] = wgt * sx_px - gx * 40, wgt * sy_px - gy * 40
-        self.emb = np.hstack([img, flow_vis(fl, 1.0), heat(np.clip(d, 0, None), max(pk, 0.3))])
-        g = cv2.resize(np.clip(d, 0, None), (self.grid[1], self.grid[0]), interpolation=cv2.INTER_AREA)
-        self.f, self.g = f, (g if c else np.zeros_like(g))
-        self.new_f = True
+        d_s = np.clip(cv2.GaussianBlur(d, (0, 0), 2.0), 0, None) * 1.08
+        d = d_s + self.rng.normal(0, 0.004, d.shape).astype(np.float32)
+        sx = cs.f.get("shear_x", 0) * self.cgw / 240 / MMPP
+        sy = cs.f.get("shear_y", 0) * self.cgw / 240 / MMPP
+        img = self._image(d_s, sx, sy)
+        self.post(self, img, d, time.monotonic() if now is None else now, 25.0, self.ref)

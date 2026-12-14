@@ -18,12 +18,12 @@ Options:
     --gel=25x32              ChromaSense gel (mm)        --force-cal=FILE    ChromaSense force curves (MTS)
     --gs-dev=/dev/videoN     GelSight device (default: found by its name 'GelSight Mini')
     --gs-model=PATH          nnmini.pt (default: ~/GelsightMini/nnmini.pt)        --gs-cpu   no CUDA
-    --gs-force-power=a,b     GelSight force curve F = a*V^b (no MTS data yet: shows mm^3 otherwise)
     --tab=cs|gs|split        start tab                   --size=1600x900
     -- ...                   everything after '--' goes to run_sensor_dual.py (ChromaSense)
 Keys: 1 / 2 / 3 tabs, s settings, r zero both, space pause, q / Esc quit. Drag the 3-D view to orbit."""
 import collections
 import json
+import math
 import os
 import sys
 import time
@@ -43,7 +43,7 @@ COL_CS, COL_GS = GOLD, BLUE                               # sensor colours (line
 
 DEFAULTS = {
     "cs": {"noise_floor": 0.025, "scale": 1.0, "force_cal": True},
-    "gs": {"noise_floor": 0.02, "scale": 1.0, "sign": 0, "cmin": 0.05, "rel": 0.30, "force_cal": True},
+    "gs": {"noise_floor": 0.02, "scale": 1.0, "sign": 0, "cmin": 0.05, "rel": 0.30},
     "view": {"same_z": True, "link": True, "ex": 1.0},
 }
 
@@ -76,6 +76,8 @@ class Chan:
         src.new_f = False
         self.t_feat = now
         self.n_feat += 1
+        if self.key == "gs":
+            return self._update_gs(now, c)
         f = dict(src.f)
         sc = float(c.get("scale", 1.0))
         if "depth_max_mm" in f and f["depth_max_mm"] is not None:
@@ -104,6 +106,36 @@ class Chan:
         S["A"] = A
         for k, v in (("depth", A["depth"]), ("load", A["force"] if A.get("force") is not None else A["volume"]),
                      ("shear", A["shear"]), ("slip", A["slip_score"])):
+            S["hist"][k].append((now, v))
+        S["events"] = list(src.events)[-20:]
+        return True
+
+    def _update_gs(self, now, c):
+        """GelSight Mini: its own numbers (height map + markers), not the ChromaSense analysis"""
+        S, src = self.S, self.src
+        sc = float(c.get("scale", 1.0))
+        A = dict(src.A)
+        for k in ("peak", "mean", "min", "std"):
+            A[k] = A.get(k, 0.0) * sc
+        A["depth"] = A["peak"] if A.get("contact") else 0.0
+        A["state"] = "PRESS" if A.get("contact") else "NO CONTACT"
+        g = None if src.g is None else src.g.astype(np.float32) * sc
+        if g is not None:
+            gp = S.get("_g_ema")
+            g = g if gp is None or gp.shape != g.shape else 0.55 * g + 0.45 * gp
+            S["_g_ema"] = g
+            g = np.clip(g - float(c.get("noise_floor", 0.0)), 0, None)
+            if not A.get("contact"):
+                g = np.zeros_like(g)
+        pa = S.get("_A_ema") or {}
+        keys = ("peak", "mean", "std", "area_mm2", "disp_mean", "disp_max", "twist", "cx_mm", "cy_mm")
+        for k in keys:
+            if isinstance(A.get(k), float) and isinstance(pa.get(k), float):
+                A[k] = 0.5 * A[k] + 0.5 * pa[k]
+        S["_A_ema"] = {k: A.get(k) for k in keys}
+        S["g"], S["A"] = g, A
+        for k, v in (("depth", A["peak"]), ("load", A.get("area_mm2", 0.0)), ("shear", A.get("disp_mean", 0.0)),
+                     ("slip", A.get("twist", 0.0))):
             S["hist"][k].append((now, v))
         S["events"] = list(src.events)[-20:]
         return True
@@ -264,21 +296,152 @@ def draw_half(img, ch, x0, y0, w, h, zref):
         bar(img, xx, y + 26, colw, pv, TEAL if on else BORDER, h=6)
 
 
+def card(img, x, y, w, h, title, val, sub=None, px=21):
+    panel(img, x, y, w, h, title)
+    text(img, val, (x + 12, y + h - 13 - (12 if sub else 0)), px, TXT, "b")
+    if sub:
+        text(img, sub, (x + 12, y + h - 9), 11, DIM)
+
+
+def gs_tiles(img, ch, x, y, tw, th):
+    """the two GelSight pictures: camera with the marker arrows, and the height map"""
+    S, A = ch.S, ch.S["A"]
+    tiles = S.get("tiles")
+    S["tile_boxes"] = []
+    labs = [("CAMERA  ·  MARKERS (arrows ×5)", f"{A.get('n_markers', 0)}/{A.get('n_ref', 0)} tracked"),
+            ("HEIGHT MAP", f"0 – {max(A.get('peak', 0), 0.2):.2f} mm")]
+    for k, (t, r) in enumerate(labs):
+        xx = x + k * (tw + 8)
+        panel(img, xx, y, tw, th + 30, t, r)
+        box = (xx + 6, y + 26, tw - 12, th - 2)
+        S["tile_boxes"].append(box)
+        if tiles is not None:
+            img[box[1]:box[1] + box[3], box[0]:box[0] + box[2]] = cv2.resize(tiles[k], (box[2], box[3]),
+                                                                              interpolation=cv2.INTER_AREA)
+        else:
+            text(img, "waiting for the GelSight ...", (xx + tw // 2, y + 30 + th // 2), 12, FAINT, "r", "ms")
+
+
+def gs_surface(img, ch, x, y, w, h, zref, right="drag = orbit   wheel = zoom"):
+    S, A = ch.S, ch.S["A"]
+    panel(img, x, y, w, h, "3-D HEIGHT MAP", right)
+    si = S.get("surf_img")
+    sw_, sh_ = w - 12, h - 32
+    if si is None or si.shape[:2] != (sh_, sw_):
+        si = surface3d(S.get("g"), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
+        flush(si)
+        S["surf_img"] = si
+    img[y + 26:y + 26 + sh_, x + 6:x + 6 + sw_] = si
+    pill(img, x + 12, y + 50, f"peak {A.get('peak', 0):.3f} mm", DIM, 11)
+    S["surf_box"] = (x + 6, y + 26, x + 6 + sw_, y + 26 + sh_)
+
+
+def gs_numbers(A):
+    return [("PEAK HEIGHT", f"{A.get('peak', 0):.3f} mm"), ("MEAN", f"{A.get('mean', 0):+.3f} mm"),
+            ("STD", f"{A.get('std', 0):.3f} mm"), ("MIN", f"{A.get('min', 0):+.3f} mm"),
+            ("CONTACT AREA", f"{A.get('area_mm2', 0):.0f} mm²"),
+            ("CENTRE", f"{A.get('cx_mm', 0):+.1f}, {A.get('cy_mm', 0):+.1f} mm")]
+
+
+def gs_markers(A):
+    return [("MARKER DISPLACEMENT", f"{A.get('disp_mean', 0):.3f} mm", f"max {A.get('disp_max', 0):.3f} mm"),
+            ("SHIFT  x, y", f"{A.get('shift_x', 0):+.3f}, {A.get('shift_y', 0):+.3f}", "mm, mean of all markers"),
+            ("ROTATION", f"{A.get('twist', 0):+.2f}°", "fit of all markers")]
+
+
+def draw_gs_full(img, ch, W, H):
+    """GelSight Mini tab: what the GelSight is used for - height map + marker tracking"""
+    S, A = ch.S, ch.S["A"]
+    LW = int(W * 0.60)
+    y0 = HB + 10
+    tw = (LW - 10 - 8) // 2
+    th = int(tw * 0.75)
+    gs_tiles(img, ch, 10, y0, tw, th)
+    sy = y0 + th + 38
+    gs_surface(img, ch, 10, sy, LW - 10, H - sy - 14, None)
+    x0, cw = LW + 10, W - LW - 20
+    y = y0
+    st = A.get("state", "NO CONTACT")
+    sc_ = TEAL if st == "PRESS" else DIM
+    rrect(img, (x0, y), (x0 + cw, y + 64), tint(sc_, 0.10), 8)
+    rrect(img, (x0, y), (x0 + cw, y + 64), sc_, 8, fill=False, th=2)
+    text(img, "CONTACT", (x0 + 16, y + 22), 12, DIM, "b")
+    text(img, st, (x0 + 16, y + 54), 28, sc_, "b")
+    ev = "  ·  ".join(S["events"][-3:]) if S["events"] else "no events"
+    pill(img, x0 + cw - 14, y + 44, ev, sc_, 11, anchor_right=True)
+    y += 76
+    text(img, "HEIGHT MAP", (x0 + 2, y + 10), 12, COL_GS, "b")
+    y += 18
+    third = (cw - 16) // 3
+    for i, (t, v) in enumerate(gs_numbers(A)):
+        card(img, x0 + (i % 3) * (third + 8), y + (i // 3) * 66, third, 58, t, v)
+    y += 2 * 66 + 10
+    text(img, "MARKER TRACKING", (x0 + 2, y + 10), 12, COL_GS, "b")
+    text(img, f"{A.get('n_markers', 0)} of {A.get('n_ref', 0)} markers tracked from the zeroed gel",
+         (x0 + cw, y + 10), 11, DIM, "r", "rs")
+    y += 18
+    for i, (t, v, sub) in enumerate(gs_markers(A)):
+        card(img, x0 + i * (third + 8), y, third, 70, t, v, sub, 19)
+    y += 82
+    # last 10 s
+    panel(img, x0, y, cw, H - y - 14, "LAST 10 s")
+    sw_ = (cw - 24 - 12) // 2
+    now = time.monotonic()
+    for k, (key, lab, col) in enumerate([("depth", "peak height mm", GOLD), ("shear", "marker displacement mm", ORANGE)]):
+        xx, yy = x0 + 12 + k * (sw_ + 12), y + 34
+        pts = [(t, v) for t, v in S["hist"][key] if now - t <= 10.0]
+        text(img, lab, (xx, yy + 10), 11, col, "m")
+        text(img, f"{pts[-1][1]:.3g}" if pts else "–", (xx + sw_, yy + 10), 11, TXT, "b", "rs")
+        gx0, gy0, gw_, gh_ = xx, yy + 16, sw_, H - 14 - (yy + 16) - 12
+        rrect(img, (gx0, gy0), (gx0 + gw_, gy0 + gh_), PANEL2, 3)
+        if len(pts) > 1:
+            top = max(abs(v) for _, v in pts) or 1e-6
+            Q = np.array([[gx0 + gw_ - gw_ * (now - t) / 10.0, gy0 + gh_ - 2 - (gh_ - 4) * max(0.0, v) / top]
+                          for t, v in pts], np.int32)
+            cv2.polylines(img, [Q], False, col, 2, cv2.LINE_AA)
+
+
+def draw_gs_half(img, ch, x0, y0, w, h, zref):
+    S, A = ch.S, ch.S["A"]
+    rrect(img, (x0, y0), (x0 + w, y0 + h), tint(ch.col, 0.05), 10)
+    rrect(img, (x0, y0), (x0 + w, y0 + h), tint(ch.col, 0.5), 10, fill=False)
+    text(img, ch.name.upper(), (x0 + 14, y0 + 26), 15, ch.col, "b")
+    text(img, f"gel {S['gw']:.1f} × {S['gh']:.1f} mm  ·  height map + markers",
+         (x0 + 14 + text_w(ch.name.upper(), 15, "b") + 12, y0 + 25), 11, DIM)
+    st = A.get("state", "NO CONTACT")
+    pill(img, x0 + w - 14, y0 + 26, st, TEAL if st == "PRESS" else DIM, 12, anchor_right=True)
+    y = y0 + 40
+    tw = (w - 28 - 8) // 2
+    th = int(tw * 0.62)
+    gs_tiles(img, ch, x0 + 14, y, tw, th)
+    y += th + 38
+    num_h = 2 * 62 + 76
+    s_h = y0 + h - 12 - num_h - 8 - y
+    gs_surface(img, ch, x0 + 14, y, w - 28, s_h, zref,
+               "same height scale as the other sensor" if zref else "own height scale")
+    y += s_h + 8
+    third = (w - 28 - 16) // 3
+    nums = gs_numbers(A)
+    for i, (t, v) in enumerate([nums[0], nums[1], nums[2], nums[4], nums[5], nums[3]]):
+        card(img, x0 + 14 + (i % 3) * (third + 8), y + (i // 3) * 62, third, 56, t, v, px=19)
+    y += 2 * 62
+    for i, (t, v, sub) in enumerate(gs_markers(A)):
+        card(img, x0 + 14 + i * (third + 8), y, third, 68, t, v, sub, 17)
+
+
 def fmt(v, f="{:.2f}"):
     return "–" if v is None else f.format(v)
 
 
 def draw_diff(img, chans, x0, y0, w, h):
-    """the difference strip under the split view: each quantity for both sensors and GelSight - ChromaSense"""
+    """the strip under the split view: the quantities BOTH sensors measure, and GelSight - ChromaSense"""
     a, b = chans[0].S["A"], chans[1].S["A"]
-    rows = [("INDENTATION", "mm", a.get("depth"), b.get("depth")),
+    rows = [("INDENTATION / PEAK", "mm", a.get("depth"), b.get("depth")),
             ("CONTACT AREA", "mm²", a.get("area_mm2"), b.get("area_mm2")),
-            ("LOAD", "N" if a.get("force") is not None and b.get("force") is not None else "mm³",
-             a.get("force") if a.get("force") is not None and b.get("force") is not None else a.get("volume"),
-             b.get("force") if a.get("force") is not None and b.get("force") is not None else b.get("volume")),
-            ("SHEAR", "mm", a.get("shear"), b.get("shear")),
-            ("TWIST", "°", a.get("twist"), b.get("twist"))]
-    n = len(rows) + 1
+            ("LATERAL SHIFT", "mm", a.get("shear"), math.hypot(b.get("shift_x", 0), b.get("shift_y", 0))),
+            ("TWIST / ROTATION", "°", a.get("twist"), b.get("twist")),
+            ("CENTRE x", "mm", a.get("cx_mm"), b.get("cx_mm"))]
+    n = len(rows)
     cw = (w - (n - 1) * 8) // n
     for i, (lab, u, va, vb) in enumerate(rows):
         x = x0 + i * (cw + 8)
@@ -287,27 +450,17 @@ def draw_diff(img, chans, x0, y0, w, h):
         text(img, fmt(vb), (x + cw // 2 - 4, y0 + 48), 17, COL_GS, "b")
         d = None if va is None or vb is None else vb - va
         text(img, ("Δ " + fmt(d, "{:+.2f}")) if d is not None else "Δ –", (x + cw - 12, y0 + 48), 13, DIM, "m", "rs")
-    x = x0 + (n - 1) * (cw + 8)
-    panel(img, x, y0, cw, h, "SHAPE / OBJECT")
-    for k, (A, col) in enumerate(((a, COL_CS), (b, COL_GS))):
-        O, cls = A.get("outline"), A.get("cls")
-        lab = "–"
-        if A.get("contact") and O is not None:
-            best = max(cls, key=cls.get) if cls else None
-            lab = O["label"] + (f" · {dict(sphere='ball', box='flat/box').get(best, best)}" if best else "")
-        text(img, lab, (x + 12, y0 + 40 + 16 * k), 12, col, "b")
 
 
 SETTINGS = [  # (section, cfg key, field, label, kind, step, lo, hi)
     ("ChromaSense", "cs", "noise_floor", "noise floor (mm)", "num", 0.005, 0.0, 0.2),
     ("ChromaSense", "cs", "scale", "depth scale (×)", "num", 0.05, 0.2, 5.0),
     ("ChromaSense", "cs", "force_cal", "force curve (MTS)", "bool", None, None, None),
-    ("GelSight Mini", "gs", "noise_floor", "noise floor (mm)", "num", 0.005, 0.0, 0.2),
+    ("GelSight Mini", "gs", "noise_floor", "3-D view noise floor (mm)", "num", 0.005, 0.0, 0.2),
     ("GelSight Mini", "gs", "scale", "depth scale (×)", "num", 0.05, 0.2, 5.0),
     ("GelSight Mini", "gs", "sign", "depth sign (auto / normal / flipped)", "sign", None, None, None),
     ("GelSight Mini", "gs", "cmin", "contact threshold (mm)", "num", 0.01, 0.01, 0.5),
     ("GelSight Mini", "gs", "rel", "contact area cut (× peak)", "num", 0.05, 0.05, 0.9),
-    ("GelSight Mini", "gs", "force_cal", "force curve (--gs-force-power)", "bool", None, None, None),
     ("View", "view", "same_z", "split: same 3-D height scale", "bool", None, None, None),
     ("View", "view", "link", "split: orbit both views together", "bool", None, None, None),
     ("View", "view", "ex", "3-D height exaggeration", "num", 0.1, 0.3, 3.0),
@@ -382,7 +535,10 @@ def draw_all(G, chans, W, H, cfg, now):
                  "m", "ms")
         else:
             ch.S["zref"] = None
-            SG.draw_simple(img, ch.S, ch.S["A"], W, H, HB)
+            if ch.key == "gs":
+                draw_gs_full(img, ch, W, H)
+            else:
+                SG.draw_simple(img, ch.S, ch.S["A"], W, H, HB)
     else:
         diff_h = 70 if len(chans) == 2 else 0
         hw = (W - 30) // 2
@@ -390,7 +546,8 @@ def draw_all(G, chans, W, H, cfg, now):
         if cfg["view"]["same_z"] and len(chans) == 2:
             zref = max(0.05, max(float(c.S["g"].max()) if c.S.get("g") is not None else 0 for c in chans))
         for k, ch in enumerate(chans):
-            draw_half(img, ch, 10 + k * (hw + 10), HB + 10, hw, H - HB - 20 - (diff_h + 10 if diff_h else 0), zref)
+            (draw_gs_half if ch.key == "gs" else draw_half)(img, ch, 10 + k * (hw + 10), HB + 10, hw,
+                                                              H - HB - 20 - (diff_h + 10 if diff_h else 0), zref)
         if diff_h:
             draw_diff(img, chans, 10, H - 10 - diff_h, W - 20, diff_h)
     if G.get("settings"):
@@ -401,7 +558,8 @@ def draw_all(G, chans, W, H, cfg, now):
 
 # ------------------------------------------------------------------------------------------------ main
 REC_KEYS = ["state", "depth", "volume", "force", "shear_force", "area_mm2", "cx_mm", "cy_mm", "shear_x", "shear_y",
-            "twist", "slip", "slip_cls", "slip_score"]
+            "twist", "slip", "slip_cls", "slip_score",
+            "peak", "mean", "min", "std", "n_markers", "disp_mean", "disp_max", "shift_x", "shift_y"]   # GelSight
 
 
 def main():
@@ -413,8 +571,6 @@ def main():
     fcal = opt(own, "force-cal", None)
     if fcal:
         fcal = json.load(open(fcal if os.path.isabs(fcal) or os.path.exists(fcal) else os.path.join(HERE, fcal)))
-    gfp = opt(own, "gs-force-power", None)
-    gfp = tuple(float(v) for v in gfp.split(",")) if gfp else None
     view0 = dict(yaw=-28.0, pitch=50.0, zoom=0.66, ex=cfg["view"]["ex"], mesh=False)
     views = {"cs": dict(view0), "gs": dict(view0)}
     if cfg["view"]["link"]:
@@ -434,7 +590,7 @@ def main():
                                      gpu="--gs-cpu" not in own, sign=cfg["gs"]["sign"], rel=cfg["gs"]["rel"])
             gs_src.cmin = cfg["gs"]["cmin"]
         ggw, ggh = gs_src.gw, gs_src.gh
-        chans.append(Chan("gs", "GelSight Mini", COL_GS, gs_src, SG.Analysis(ggw, ggh, None, None, None, gfp, None),
+        chans.append(Chan("gs", "GelSight Mini", COL_GS, gs_src, None,
                           ggw, ggh, views["gs"], "demo" if demo else str(gs_src.dev)))
     G = dict(tab=opt(own, "tab", "split" if len(chans) == 2 else chans[0].key if chans else "split"),
              hit={}, settings="--settings" in own, rec=None, paused=False)
