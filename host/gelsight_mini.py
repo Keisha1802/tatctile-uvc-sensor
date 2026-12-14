@@ -316,8 +316,12 @@ class GelSightLive:
             self.status = "GelSight Mini not found - plug it in"
             return False
         cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2) if isinstance(self.dev, str) else cv2.VideoCapture(self.dev)
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))   # the Mini only has 3280x2464 MJPG 25 fps
         cap.set(cv2.CAP_PROP_FPS, self.fps_req)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)                     # always the newest frame (no lag)
+        # take the JPEG bytes and decode them at 1/4 size ourselves (820 x 616): full 8-Mpx decoding is slow
+        # on the Jetson CPU, and we only need 320 x 240; an empty / broken JPEG is then just a skipped frame
+        self.raw = bool(cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)) and not getattr(self, "no_raw", False)
         if not cap.isOpened():
             self.status = f"cannot open {self.dev}"
             return False
@@ -331,6 +335,10 @@ class GelSightLive:
             try:
                 ok, fr = self.cap.read()
                 fr = fr if ok and fr is not None and fr.size else None
+                if fr is not None and (fr.ndim == 1 or fr.shape[0] == 1 or (fr.ndim == 2 and fr.shape[1] == 1)):
+                    fr = cv2.imdecode(fr.reshape(-1), cv2.IMREAD_REDUCED_COLOR_4)   # raw JPEG -> 1/4 size
+                elif fr is not None and fr.ndim == 2:
+                    fr = cv2.cvtColor(fr, cv2.COLOR_GRAY2BGR)
             except cv2.error:                                     # an empty / broken MJPEG frame
                 fr = None
         if fr is not None:
