@@ -470,9 +470,12 @@ class GelSightLive:
         gx, gy = (-nx / nz).astype(np.float32), (-ny / nz).astype(np.float32)
         mk = cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 0, 70)       # dark markers
         mk = cv2.dilate(mk, np.ones((3, 3), np.uint8), iterations=2)
-        if mk.any():
-            gx = cv2.inpaint(gx, mk, 3, cv2.INPAINT_TELEA)
-            gy = cv2.inpaint(gy, mk, 3, cv2.INPAINT_TELEA)
+        if mk.any():                                   # fill the markers from around them (normalized blur:
+            ok = (mk == 0).astype(np.float32)          # ~1 ms, cv2.inpaint took ~40 % of the frame time)
+            den = cv2.GaussianBlur(ok, (0, 0), 3.0) + 1e-6
+            hole = mk > 0
+            gx[hole] = (cv2.GaussianBlur(gx * ok, (0, 0), 3.0) / den)[hole]
+            gy[hole] = (cv2.GaussianBlur(gy * ok, (0, 0), 3.0) / den)[hole]
         vm = self._valid()
         gx[~vm], gy[~vm] = 0.0, 0.0                    # dark, vignetted border: no slope (no corner noise)
         return poisson_dct(gx, gy)
@@ -625,17 +628,17 @@ def _worker(q_out, q_cmd, kw):
     except (OSError, AttributeError):
         pass
     # its OWN CPU core(s): OpenCV would otherwise spread the decoding / integration over all cores and slow
-    # the ChromaSense camera process; default = the last core
+    # the ChromaSense camera process; default = the last two cores
     cores = kw.pop("cores", None)
     try:
         n = os.cpu_count() or 1
-        cs = {int(c) for c in str(cores).split(",")} if cores else {n - 1}
+        cs = {int(c) for c in str(cores).split(",")} if cores else ({n - 2, n - 1} if n >= 4 else {n - 1})
         os.sched_setaffinity(0, cs)
         cv2.setNumThreads(len(cs))
         print(f"[GELSIGHT] own process on CPU core(s) {sorted(cs)} of {n}", flush=True)
     except (AttributeError, OSError, ValueError):
         cv2.setNumThreads(1)
-    hz = kw.pop("hz", 10.0)
+    hz = kw.pop("hz", 15.0)
     src = GelSightLive(**kw)
     src.hz = hz
     last_st = 0.0
@@ -671,7 +674,7 @@ def _worker(q_out, q_cmd, kw):
 class GelSightProcess:
     """the GelSight Mini in a separate process; same attributes as GelSightLive for the GUI"""
 
-    def __init__(self, hz=10.0, **kw):
+    def __init__(self, hz=15.0, **kw):
         import multiprocessing as mp
         ctx = mp.get_context("spawn")
         self.q_out, self.q_cmd = ctx.Queue(maxsize=2), ctx.Queue()
