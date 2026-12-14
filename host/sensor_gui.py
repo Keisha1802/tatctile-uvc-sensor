@@ -720,8 +720,10 @@ def draw(S, W, H):
     text(img, "OPTICAL-TACTILE SENSOR", (16 + text_w("CHROMASENSE", 16, "b") + 12, 23), 13, DIM, "m")
     ok = S.get("online", True)
     cv2.circle(img, (20, 37), 4, GREEN if ok else RED, -1, cv2.LINE_AA)
-    text(img, f"{'Connected' if ok else 'No sensor data'}  ·  {A.get('fps', 0):.0f} fps  ·  light E {A.get('E', 0):.2f}"
-              f"  ·  {S['src']}", (30, 41), 11, DIM)
+    pf = S.get("perf") or {}
+    text(img, f"{'Connected' if ok else 'No sensor data'}  ·  cam {A.get('fps', 0):.0f} fps  ·  "
+              f"view {pf.get('view', 0):.0f}  ·  data {pf.get('feat', 0):.0f}  ·  gui {pf.get('gui', 0):.0f} fps  ·  "
+              f"draw {pf.get('draw', 0):.0f} ms  ·  {S['src']}", (30, 41), 11, DIM)
     bx = W - 14
     for key, lab in reversed(BUTTONS):
         on = key == "rec" and S.get("rec") is not None
@@ -990,6 +992,7 @@ class Live:
             im = cv2.imdecode(np.frombuffer(d, np.uint8), cv2.IMREAD_COLOR)
             if im is not None:
                 self.emb = im
+                self.n_emb = getattr(self, "n_emb", 0) + 1
 
     def _rx_feat(self):
         while not self.stop:
@@ -1008,6 +1011,7 @@ class Live:
                                                                       if not m.get("contact") else self.g)
             for e in m.get("events") or []:
                 self.events.append(e)
+            self.n_feat = getattr(self, "n_feat", 0) + 1
             self.new_f = True
 
     def key(self, ch):
@@ -1264,7 +1268,20 @@ def main():
             emb_id = id(src.emb) if not demo else now
             if emb_id != S.get("_last_emb") or S.get("surf_img") is None or now - S.get("_last_draw", 0) > 0.1:
                 S["_last_emb"], S["_last_draw"] = emb_id, now
+                t_d = time.monotonic()
                 cv2.imshow(WIN, draw(S, W, H))
+                pc = S.setdefault("_pc", {"t": now, "gui": 0, "draw": 0.0, "emb": 0, "feat": 0})
+                pc["gui"] += 1
+                pc["draw"] += time.monotonic() - t_d
+                if now - pc["t"] >= 2.0:                     # measured rates, every 2 s (header + terminal)
+                    dt_ = now - pc["t"]
+                    ne, nf = getattr(src, "n_emb", 0), getattr(src, "n_feat", 0)
+                    S["perf"] = dict(view=(ne - pc["emb"]) / dt_, feat=(nf - pc["feat"]) / dt_,
+                                     gui=pc["gui"] / dt_, draw=1000 * pc["draw"] / max(pc["gui"], 1))
+                    print(f"[PERF] cam {S['A'].get('fps', 0) if S.get('A') else 0:.0f} fps | view {S['perf']['view']:.1f} "
+                          f"| data {S['perf']['feat']:.1f} | gui {S['perf']['gui']:.1f} fps | draw "
+                          f"{S['perf']['draw']:.0f} ms", flush=True)
+                    pc.update(t=now, gui=0, draw=0.0, emb=ne, feat=nf)
             k = cv2.waitKey(5) & 0xFF
             if k in (27, ord("q")):
                 break

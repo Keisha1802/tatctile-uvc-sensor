@@ -1112,9 +1112,15 @@ def _main_procs(devs, base, args, opts):
                     dirty[nm] = False
             if show_now and all(c is not None for c in cards.values()):
                 t_disp = time.time()
-                panel = compose([cards[n] for n in names], [stats[n] for n in names],
-                                metas, state)
-                if EMBED_PORT:
+                if EMBED_PORT and EMBED_TILES and LAST_TILES.get("tiles"):
+                    embed_send(esock, np.hstack(LAST_TILES["tiles"]), EMBED_PORT, EMBED_W)   # GUI: tiles only
+                    panel = None
+                else:
+                    panel = compose([cards[n] for n in names], [stats[n] for n in names],
+                                    metas, state)
+                if panel is None:
+                    pass
+                elif EMBED_PORT:
                     embed_send(esock, np.hstack(LAST_TILES["tiles"]) if EMBED_TILES and LAST_TILES.get("tiles")
                                else panel, EMBED_PORT, EMBED_W)
                 else:
