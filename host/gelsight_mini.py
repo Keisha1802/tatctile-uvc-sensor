@@ -624,6 +624,17 @@ def _worker(q_out, q_cmd, kw):
         os.nice(int(kw.pop("nice", 5)))
     except (OSError, AttributeError):
         pass
+    # its OWN CPU core(s): OpenCV would otherwise spread the decoding / integration over all cores and slow
+    # the ChromaSense camera process; default = the last core
+    cores = kw.pop("cores", None)
+    try:
+        n = os.cpu_count() or 1
+        cs = {int(c) for c in str(cores).split(",")} if cores else {n - 1}
+        os.sched_setaffinity(0, cs)
+        cv2.setNumThreads(len(cs))
+        print(f"[GELSIGHT] own process on CPU core(s) {sorted(cs)} of {n}", flush=True)
+    except (AttributeError, OSError, ValueError):
+        cv2.setNumThreads(1)
     hz = kw.pop("hz", 10.0)
     src = GelSightLive(**kw)
     src.hz = hz

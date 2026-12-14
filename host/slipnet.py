@@ -116,7 +116,11 @@ class SlipNet:
         npz = os.path.splitext(path)[0] + ".npz"
         try:
             import onnxruntime as ort
-            sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            so = ort.SessionOptions()
+            so.intra_op_num_threads, so.inter_op_num_threads = 1, 1      # tiny model: one thread, and NO
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")   # busy-waiting pool
+            so.add_session_config_entry("session.inter_op.allow_spinning", "0")   # (it stole CPU)
+            sess = ort.InferenceSession(path, sess_options=so, providers=["CPUExecutionProvider"])
             inp = sess.get_inputs()[0]
             self.C, self.H, self.W = int(inp.shape[1]), int(inp.shape[2]), int(inp.shape[3])
             self.run = lambda x: sess.run(None, {inp.name: x[None].astype(np.float32)})[0].ravel()
