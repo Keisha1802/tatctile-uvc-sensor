@@ -335,12 +335,17 @@ class GelSightLive:
                 fr = None
         if fr is not None:
             self._fails = 0
+            self._good = getattr(self, "_good", 0) + 1
+            if self._good > 250:                                              # 10 s fine: back-off reset
+                self._wait = 1.0
             return fr
+        self._good = 0
         self._fails = getattr(self, "_fails", 0) + 1
         if self._fails >= 15 or self.cap is None:
             self.status = "camera lost - reconnecting ..."
-            print(f"[GELSIGHT] camera lost ({self.dev}) - reconnecting", flush=True)
-            time.sleep(1.0)
+            self._wait = min(8.0, getattr(self, "_wait", 1.0) * 1.5)          # back off: 1.5, 2.3, 3.4 ... 8 s
+            print(f"[GELSIGHT] camera lost ({self.dev}) - reconnecting in {self._wait:.1f} s", flush=True)
+            time.sleep(self._wait)
             if self._open():
                 self.n_reconnect += 1
                 self.zero_req = True

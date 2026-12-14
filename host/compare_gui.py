@@ -782,13 +782,17 @@ def main():
                 click("zero")
             elif k == ord(" "):
                 G["paused"] = not G["paused"]
-            for ch in chans:
-                if hasattr(ch.src, "alive") and not ch.src.alive():
-                    print(f"[{ch.name}] the sensor program ended", flush=True)
-                    chans.remove(ch)
-                    break
-            if not chans:
-                break
+            for ch in chans:                           # ChromaSense: restart its sensor program if it stopped
+                if ch.key == "cs" and not demo and not ch.src.alive() and now - G.get("cs_retry", 0) > 4.0:
+                    G["cs_retry"] = now
+                    G["cs_restarts"] = G.get("cs_restarts", 0) + 1
+                    print(f"[ChromaSense] the sensor program ended - restart #{G['cs_restarts']}", flush=True)
+                    try:
+                        ch.src.close()
+                    except Exception:
+                        pass
+                    ch.src = SG.Live(opt(own, "usb", "camera1"), extra)
+                    ch.S["src"] = f"{opt(own, 'usb', 'camera1')}  ·  restarts {G['cs_restarts']}"
     finally:
         if G["rec"] is not None:
             G["rec"][0].close()
