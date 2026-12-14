@@ -45,7 +45,7 @@ COL_CS, COL_GS = GOLD, BLUE                               # sensor colours (line
 
 DEFAULTS = {
     "cs": {"noise_floor": 0.025, "scale": 1.0, "force_cal": True},
-    "gs": {"noise_floor": 0.02, "scale": 1.0, "sign": 0, "cmin": 0.05, "rel": 0.30, "edge": 14},
+    "gs": {"noise_floor": 0.03, "scale": 1.0, "sign": 0, "cmin": 0.10, "rel": 0.30, "edge": 14},
     "view": {"same_z": True, "link": True, "ex": 1.0},
 }
 
