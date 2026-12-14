@@ -219,6 +219,31 @@ def clean_depth(g, keep=0.15, border_frac=0.6):
     if g is None or not np.any(g > 0):
         return g
     g = g.astype(np.float32)
+    g = cv2.medianBlur(g, 3)                               # single-cell spikes (flow outliers) out
+    # DEEP presses: the speckle flow breaks where the gel deforms most -> holes / dips INSIDE the contact.
+    # Fill them from the surrounding contact (the contact blob is closed first, then its holes refilled).
+    inside = (g > 1e-4).astype(np.uint8)
+    closed = cv2.morphologyEx(inside, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    ff = closed.copy()
+    cv2.floodFill(ff, np.zeros((ff.shape[0] + 2, ff.shape[1] + 2), np.uint8), (0, 0), 1)
+    blob = (closed | (1 - ff)).astype(bool)                # contact area with its holes filled
+    if blob.any():
+        pk_ = float(np.percentile(g[blob], 90))
+        hole = blob & (g < 0.35 * pk_)
+        if hole.any() and hole.sum() < 0.5 * blob.sum():
+            g = g.copy()
+            nh, lab_h = cv2.connectedComponents(hole.astype(np.uint8), connectivity=8)
+            for k in range(1, nh):                         # each hole: a smooth (quadratic) surface fitted to
+                hk = lab_h == k                            # the good contact ring around it (keeps a dome's peak)
+                ring = cv2.dilate(hk.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool) & blob & ~hole
+                ys, xs = np.nonzero(ring)
+                if len(ys) < 8:
+                    continue
+                X = np.column_stack([np.ones(len(ys)), xs, ys, xs * xs, ys * ys, xs * ys]).astype(np.float64)
+                coef, *_ = np.linalg.lstsq(X, g[ys, xs].astype(np.float64), rcond=None)
+                hy, hx = np.nonzero(hk)
+                v = np.column_stack([np.ones(len(hy)), hx, hy, hx * hx, hy * hy, hx * hy]) @ coef
+                g[hy, hx] = np.clip(v, 0, 1.3 * g[ys, xs].max()).astype(np.float32)
     g = cv2.bilateralFilter(g, 5, 0.04, 1.5)               # edge-preserving: flat faces stay flat, edges sharp
     g = cv2.GaussianBlur(g, (0, 0), 0.5)
     m = (g > 1e-4).astype(np.uint8)
