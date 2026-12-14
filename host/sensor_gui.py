@@ -220,9 +220,40 @@ def decode_grid(gd):
         return None
 
 
+def polygon_sides(c, sx, sy):
+    """number of corners of a CONVEX outline from its radius around the centre, r(angle): a regular
+    k-gon has a strong k-th harmonic (pentagon: r varies +-10 %), a circle has none, an ellipse only the
+    2nd. -> (k, strength) for k = 3..8, or (0, s) when no clear polygon"""
+    h = cv2.convexHull(c)[:, 0, :].astype(np.float64)
+    if len(h) < 5:
+        return 0, 0.0
+    h = np.vstack([h, h[:1]])
+    # resample the hull boundary evenly (in mm), then r(theta) around the area centroid
+    p = h * [sx, sy]
+    seg = np.hypot(*np.diff(p, axis=0).T)
+    L = np.concatenate([[0], np.cumsum(seg)])
+    u = np.linspace(0, L[-1], 360, endpoint=False)
+    q = np.column_stack([np.interp(u, L, p[:, 0]), np.interp(u, L, p[:, 1])])
+    m = cv2.moments(np.round(p * 20).astype(np.int32))
+    if m["m00"] <= 0:
+        return 0, 0.0
+    cxy = np.array([m["m10"], m["m01"]]) / m["m00"] / 20.0
+    d = q - cxy
+    th, r = np.arctan2(d[:, 1], d[:, 0]), np.hypot(d[:, 0], d[:, 1])
+    o = np.argsort(th)
+    tg = np.linspace(-math.pi, math.pi, 256, endpoint=False)
+    rg = np.interp(tg, th[o], r[o], period=2 * math.pi)
+    F = np.abs(np.fft.rfft(rg)) / len(rg) * 2 / max(rg.mean(), 1e-6)       # relative amplitude per harmonic
+    k = int(np.argmax(F[3:9])) + 3
+    others = np.delete(F[3:9], k - 3)
+    if F[k] > 0.035 and F[k] > 1.8 * others.max():
+        return k, float(F[k])
+    return 0, float(F[k])
+
+
 def outline(g, gw, gh, rel=0.35):
     """the imprint's real OUTLINE (not only its inertia ellipse): contour of depth >= rel x peak on the
-    4x up-sampled grid -> shape label (square / rectangle / round / triangle / line), size (min-area box, mm),
+    4x up-sampled grid -> shape label (square / rectangle / round / triangle / pentagon / hexagon / line), size (min-area box, mm),
     rectangularity (area / box area: square 1.0, circle 0.785, triangle 0.5) and circularity (4 pi A / P^2)"""
     if g is None:
         return None
@@ -260,8 +291,11 @@ def outline(g, gw, gh, rel=0.35):
     wmm, hmm = sorted((bw * sx, bh * sy) if abs(ang) < 45 else (bh * sx, bw * sy))[::-1]
     asp = wmm / max(hmm, 1e-6)
     cut = bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())
+    sides, sstr = polygon_sides(c, sx, sy) if solid > 0.85 else (0, 0.0)
     if solid < 0.80 and tips >= 3:
         lab = f"star ({tips} points)"
+    elif sides in (5, 6, 7, 8) and asp < 1.6:
+        lab = {5: "pentagon", 6: "hexagon", 7: "heptagon", 8: "octagon"}[sides]
     elif asp > 2.3:
         lab = "line / strip"
     elif rect > 0.86 and circ < 0.86:
@@ -273,7 +307,8 @@ def outline(g, gw, gh, rel=0.35):
     else:
         lab = "rounded square" if rect > 0.8 else "irregular"
     pts = np.array([[(x + 0.5) / (C * 4) * 2 - 1, (y + 0.5) / (R * 4) * 2 - 1] for x, y in c[:, 0, :]], np.float32)
-    return dict(label=lab, rect=rect, circ=circ, corners=corners, solid=solid, tips=tips, w=wmm, h=hmm, aspect=asp, angle=ang,
+    return dict(label=lab, rect=rect, circ=circ, corners=corners, solid=solid, tips=tips, sides=sides, w=wmm, h=hmm,
+                aspect=asp, angle=ang,
                 area=a_px * sx * sy, cut=cut, pts=pts)
 
 
@@ -415,6 +450,9 @@ class Analysis:
                 ll["sphere"] += -0.5 * (max(0.0, r_ - 0.82) / 0.04) ** 2
                 ll["box"] = max(ll["box"], -0.5 * (max(0.0, 0.88 - r_) / 0.04) ** 2
                                 - 0.5 * (max(0.0, 0.55 - P["flat"]) / 0.08) ** 2)
+            if O is not None and not O["cut"] and O.get("sides", 0) >= 5:
+                # a pentagon / hexagon outline with corners is a flat polygonal face, not a ball
+                ll["box"] = max(ll["box"], ll["sphere"] + 2.0)
             m = max(ll.values())
             p = {k: math.exp(v - m) for k, v in ll.items()}
             s = sum(p.values())
@@ -707,6 +745,7 @@ def draw_simple(img, S, A, W, H, HB):
         text(img, f"SlipNet  ·  static {P_[0]:.2f}  ·  incipient {P_[1]:.2f}  ·  gross {P_[2]:.2f}",
              (x0 + cw - 14, y + 20), 11, TEAL, "m", "rs")
     else:
+        text(img, "rules (no SlipNet model)", (x0 + 60, y + 20), 11, FAINT, "m")
         text(img, f"score {A.get('slip_score', 0):.2f} px/s  ·  drift {A.get('shear_drift', 0):.2f} mm  ·  "
                   f"rate {A.get('shear_rate', 0):.2f} mm/s", (x0 + cw - 14, y + 20), 11, DIM, "r", "rs")
     segw = (cw - 24 - 8) // 3
@@ -1034,10 +1073,17 @@ class Live:
             cmd.append("--depth-hz=20")
         # the trained slip classifier: host/models/slip.onnx (or .npz) is used when it is there
         if not any(a_.startswith("--slipnet=") for a_ in extra) and "--no-slipnet" not in sys.argv:
-            for m_ in ("slip.onnx", "slip.npz"):
-                if os.path.exists(os.path.join(HERE, "models", m_)):
-                    cmd.append(f"--slipnet={os.path.join(HERE, 'models', m_)}")
+            hm = os.path.expanduser("~")
+            for m_ in (os.path.join(HERE, "models", "slip.onnx"), os.path.join(HERE, "models", "slip.npz"),
+                       os.path.join(hm, "slip_run4", "slip.onnx"), os.path.join(hm, "slip.onnx"),
+                       os.path.join(hm, "Downloads", "slip_run4", "slip.onnx"),
+                       os.path.join(hm, "Downloads", "CSI-Camera", "files", "RUN_SENSORv2", "slip_run4", "slip.onnx")):
+                if os.path.exists(m_):
+                    cmd.append(f"--slipnet={m_}")
                     break
+            else:
+                print("[SLIPNET] no model found -> slip class from the rules. Copy slip.onnx to "
+                      f"{os.path.join(HERE, 'models')}/ (or --slipnet=PATH after '--')", flush=True)
         free_camera(usb)
         print("[SENSOR] starting:", " ".join(cmd[1:]), flush=True)
         # own process group: closing the GUI stops the sensor AND its camera processes together
