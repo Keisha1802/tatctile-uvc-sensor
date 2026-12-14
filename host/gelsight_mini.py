@@ -39,6 +39,65 @@ def find_model(path=None):
     return None
 
 
+class RemoteCap:
+    """the GelSight from ANOTHER computer (gs_stream_sender.py, or the GelSight GUI's remote sender):
+    TCP client to IP:PORT, frames = 4-byte big-endian length + JPEG. Same interface as cv2.VideoCapture."""
+
+    def __init__(self, addr):
+        import socket
+        host, _, port = addr.rpartition(":")
+        self.frame, self.n, self.ok, self.stop = None, 0, False, False
+        try:
+            self.sock = socket.create_connection((host, int(port)), timeout=3.0)
+            self.sock.settimeout(3.0)
+            self.ok = True
+            threading.Thread(target=self._rx, daemon=True).start()
+            print(f"[GELSIGHT] connected to the remote GelSight {addr}", flush=True)
+        except OSError as e:
+            print(f"[GELSIGHT] remote {addr}: {e}", flush=True)
+            self.sock = None
+
+    def _recv(self, k):
+        b = b""
+        while len(b) < k:
+            c = self.sock.recv(k - len(b))
+            if not c:
+                raise ConnectionError("closed")
+            b += c
+        return b
+
+    def _rx(self):
+        import struct
+        try:
+            while not self.stop:
+                size = struct.unpack(">L", self._recv(4))[0]
+                f = cv2.imdecode(np.frombuffer(self._recv(size), np.uint8), cv2.IMREAD_COLOR)
+                if f is not None:
+                    self.frame, self.n = f, self.n + 1
+        except (OSError, ConnectionError, ValueError):
+            pass
+        self.ok = False
+
+    def isOpened(self):
+        return self.ok
+
+    def set(self, *a):
+        return False
+
+    def read(self):
+        n0, t0 = self.n, time.monotonic()
+        while self.ok and self.n == n0 and time.monotonic() - t0 < 1.0:
+            time.sleep(0.003)
+        return (self.n != n0 and self.frame is not None), self.frame
+
+    def release(self):
+        self.stop = True
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
 def find_device(name="GelSight Mini"):
     """the GelSight Mini's capture node: /dev/v4l/by-id/...GelSight...index0 (stable), else /dev/videoN by its
     V4L2 name; None if not found"""
@@ -320,6 +379,14 @@ class GelSightLive:
         if self.dev is None:
             self.status = "GelSight Mini not found - plug it in"
             return False
+        if isinstance(self.dev, str) and self.dev.startswith("tcp:"):          # GelSight on another computer
+            cap = RemoteCap(self.dev[4:])
+            self.raw = False
+            if not cap.isOpened():
+                self.status = f"remote {self.dev[4:]} not reachable"
+                return False
+            self.cap = cap
+            return True
         is_file = isinstance(self.dev, str) and self.dev.lower().endswith((".mp4", ".avi", ".mkv"))   # recorded test
         cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2) if isinstance(self.dev, str) and not is_file \
             else cv2.VideoCapture(self.dev)
@@ -451,7 +518,7 @@ class GelSightLive:
             self._t_last = now
             tq = [t for t in tq if now - t < 1.0] + [now]
             t_p = time.monotonic()
-            img = crop_mini(fr)
+            img = fr if fr.shape[:2] == (H_IMG, W_IMG) else crop_mini(fr)   # the sender may crop already
             dm = self._depth(img) if self.net is not None else np.zeros((H_IMG, W_IMG))
             if self.zero_req:
                 self.zero_req, n_zero, z_acc, ref_img = False, 0, None, None
