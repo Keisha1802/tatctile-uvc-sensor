@@ -1,9 +1,6 @@
 {
- "note": "F (N) = a * V^b, V = indented volume (mm^3). MTS step tests 30 Jun 2026 (exp1 flat punch 3x3 cm, 3 specimens pooled (as in the paper), exp2 cylinder, exp2 square). square: only 5 points, contact covers the whole gel window -> rough. star: sensor log has no test.",
- "default": [
-  0.19946,
-  1.593
- ],
+ "note": "F (N) = a * V^b, V = indented volume (mm^3). MTS step tests 30 Jun 2026 (exp1 flat punch 3x3 cm, 3 specimens pooled (as in the paper), exp2 cylinder, exp2 square). square: only 5 points, contact covers the whole gel window -> rough. star: sensor log has no test. | Only MEASURED indenters give N: box = flat punch, cylinder. A ball / star / unclear class has no MTS curve -> load shown in mm^3 (the flat-punch curve gave tens of N for a ball press).",
+ "default": null,
  "classes": {
   "box": [
    0.19946,
@@ -12,10 +9,6 @@
   "cylinder": [
    0.25127,
    1.053
-  ],
-  "sphere": [
-   0.19946,
-   1.593
   ]
  },
  "fits": {

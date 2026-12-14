@@ -551,11 +551,14 @@ class Analysis:
                 kb = max(cl, key=cl.get)
                 if cl[kb] > 0.6 and kb in self.fc.get("classes", {}):
                     key = kb
-            a_, b_ = self.fc["classes"][key] if key != "default" else self.fc["default"]
-            A["force"] = a_ * vol ** b_ if vol > 0 else 0.0
-            A["force_cal"] = key
+            ab = self.fc["classes"][key] if key != "default" else self.fc.get("default")
+            if ab:
+                A["force"] = ab[0] * vol ** ab[1] if vol > 0 else 0.0
+                A["force_cal"] = key
+            else:                                  # no MTS curve for this object (e.g. a ball): no N, mm^3
+                A["force"], A["force_cal"] = None, None
         elif self.fc:
-            A["force"], A["force_cal"] = 0.0, "default"
+            A["force"], A["force_cal"] = (0.0, "default") if self.fc.get("default") else (None, None)
         return A
 
 
