@@ -243,6 +243,8 @@ class TactileROS:
         for k in LABELS:
             v = float(f[k])
             msg[k] = v if v == v else 0.0
+        if f.get("slipnet") is not None:                   # SlipNet class probabilities (static, incipient, gross)
+            msg["slipnet"] = [round(float(v), 4) for v in f["slipnet"]]
         gsrc = grid_mm if grid_mm is not None else depth_mm   # the grid may be the SHAPE-ONLY clean depth
         if self.udp_grid and gsrc is not None:
             g = depth_grid(gsrc, self.udp_grid)

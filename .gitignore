@@ -25,3 +25,8 @@ host/servo_map.json
 firmware/lab_backup.bin
 firmware/lab_patched.bin
 host/object_shape_calib.json
+
+# your trained models (private, not in this public repo)
+host/models/
+*.onnx
+*.hef

@@ -354,6 +354,19 @@ class Analysis:
             A["slip_cls"] = "INCIPIENT SLIP"
         else:
             A["slip_cls"] = "STICK"
+        # SlipNet (the trained classifier, if the sensor runs it: --slipnet / host/models/slip.onnx) decides
+        # the class; the rules above stay as the fallback. As deltact: p(any) = 1 - p(static) < 0.5 -> static,
+        # else the larger of incipient / gross; the most severe class of the last 0.3 s is shown.
+        P = f.get("slipnet")
+        A["slipnet"] = P
+        A["slip_src"] = "SlipNet" if P else "rules"
+        if P and c:
+            sn = "STICK" if 1.0 - P[0] < 0.5 else ("GROSS SLIP" if P[2] >= P[1] else "INCIPIENT SLIP")
+            sev = {"STICK": 0, "INCIPIENT SLIP": 1, "GROSS SLIP": 2}
+            self.sn_hist = [q for q in getattr(self, "sn_hist", []) if tn - q[0] <= 0.3] + [(tn, sn)]
+            A["slip_cls"] = max((q[1] for q in self.sn_hist), key=sev.get)
+        elif not c:
+            self.sn_hist = []
         if A["slip_cls"] == "STICK" and c:
             self.z_base = 0.97 * self.z_base + 0.03 * min(z, 0.5)
         # the object holds still again (shear not moving for 0.8 s): that is the new settled grip -> drift 0
@@ -689,8 +702,13 @@ def draw_simple(img, S, A, W, H, HB):
     # slip
     scl = A.get("slip_cls", "NO CONTACT")
     panel(img, x0, y, cw, 84, "SLIP")
-    text(img, f"score {A.get('slip_score', 0):.2f} px/s  ·  drift {A.get('shear_drift', 0):.2f} mm  ·  "
-              f"rate {A.get('shear_rate', 0):.2f} mm/s", (x0 + cw - 14, y + 20), 11, DIM, "r", "rs")
+    if A.get("slipnet"):
+        P_ = A["slipnet"]
+        text(img, f"SlipNet  ·  static {P_[0]:.2f}  ·  incipient {P_[1]:.2f}  ·  gross {P_[2]:.2f}",
+             (x0 + cw - 14, y + 20), 11, TEAL, "m", "rs")
+    else:
+        text(img, f"score {A.get('slip_score', 0):.2f} px/s  ·  drift {A.get('shear_drift', 0):.2f} mm  ·  "
+                  f"rate {A.get('shear_rate', 0):.2f} mm/s", (x0 + cw - 14, y + 20), 11, DIM, "r", "rs")
     segw = (cw - 24 - 8) // 3
     for k, (lab, key, col) in enumerate([("STICK", "STICK", GREEN), ("INCIPIENT", "INCIPIENT SLIP", ORANGE),
                                          ("GROSS SLIP", "GROSS SLIP", RED)]):
@@ -1014,6 +1032,12 @@ class Live:
             cmd.append("--display-hz=30")
         if not any(a_.startswith("--depth-hz=") for a_ in extra):
             cmd.append("--depth-hz=20")
+        # the trained slip classifier: host/models/slip.onnx (or .npz) is used when it is there
+        if not any(a_.startswith("--slipnet=") for a_ in extra) and "--no-slipnet" not in sys.argv:
+            for m_ in ("slip.onnx", "slip.npz"):
+                if os.path.exists(os.path.join(HERE, "models", m_)):
+                    cmd.append(f"--slipnet={os.path.join(HERE, 'models', m_)}")
+                    break
         free_camera(usb)
         print("[SENSOR] starting:", " ".join(cmd[1:]), flush=True)
         # own process group: closing the GUI stops the sensor AND its camera processes together

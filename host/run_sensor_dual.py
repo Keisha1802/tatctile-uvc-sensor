@@ -309,6 +309,10 @@ class CamPipe(threading.Thread):
                 if self.tact is not None:
                     f_, ev_ = self.tact.update(flow, depth_mm if depth_mm is not None else depth,
                                                E, dE, self.proc_fps, t_now)
+                    sn_ = getattr(self, "slipnet", None)
+                    if sn_ is not None:                # SlipNet on the same flow (training frame rate)
+                        sn_.push(flow, t_now)
+                        f_["slipnet"] = None if sn_.P is None else [float(v) for v in sn_.P]
                     for e_ in ev_:
                         print(f"[TACTILE] {self.name_}: {e_}")
                     if self.ros is not None:
@@ -322,6 +326,8 @@ class CamPipe(threading.Thread):
                                                              if depth_mm is not None else None))
                         if why:
                             self.sensor.reset(); self.refine.reset(); self.tact.reset()
+                            if getattr(self, "slipnet", None) is not None:
+                                self.slipnet.reset()
                             print(f"[AREF] {self.name_}: new reference: {why}")
                 if DETAIL["mode"] != "off":
                     r_, rms_ = rsf.texture_detail(self.sensor, res, res.get("depth"), DETAIL["mode"])
@@ -743,6 +749,13 @@ def _cam_proc(spec, cmd_q, out_q):
                        refine_on=spec["refine"], tact=tactile_ros.make_features(topt),
                        ros=ros, aref=adaptive_ref.make(aopt), dworker=dworker,
                        depth_hz=spec.get("depth_hz", 7.5))
+        if spec.get("slipnet"):                       # the trained slip classifier (optional, --slipnet=slip.onnx)
+            try:
+                import slipnet as _sn
+                pipe.slipnet = _sn.SlipNet(os.path.expanduser(spec["slipnet"]))
+            except Exception as e_:                   # noqa: BLE001 - never stop the sensor for it
+                print(f"[SLIPNET] not used: {type(e_).__name__}: {e_}  "
+                      f"(pip install onnxruntime, or: python3 host/slipnet.py convert slip.onnx)", flush=True)
         rec = rsf.Recorder(nm, reader, False, spec["raw_fmt"], True, ram=spec["ram"],
                            pre_s=spec["pre_s"])
         rec.start()
@@ -891,7 +904,8 @@ def _main_procs(devs, base, args, opts):
                     title=metas[i]["title"], color=metas[i]["color"], info=metas[i]["info"],
                     prof=("prof" in args), send_hz=disp_hz,
                     par_depth=("nopardepth" not in args), depth_hz=depth_hz,
-                    gpu=("gpu" in args))
+                    gpu=("gpu" in args),
+                    slipnet=next((a_.split("=", 1)[1] for a_ in args if a_.startswith("--slipnet=")), None))
         cq = ctx.Queue()
         pr = ctx.Process(target=_cam_proc, args=(spec, cq, out_q), daemon=False,
                          name=f"cam-{nm}")   # not daemonic: it starts its own depth process
