@@ -449,22 +449,24 @@ def fmt(v, f="{:.2f}"):
 
 
 def draw_diff(img, chans, x0, y0, w, h):
-    """the strip under the split view: the quantities BOTH sensors measure, and GelSight - ChromaSense"""
+    """the strip under the split view: only the 3 quantities both sensors measure, as two bars each
+    (ChromaSense orange, GelSight blue) with one value per bar - no extra numbers"""
     a, b = chans[0].S["A"], chans[1].S["A"]
-    rows = [("INDENTATION / PEAK", "mm", a.get("depth"), b.get("depth")),
-            ("CONTACT AREA", "mm²", a.get("area_mm2"), b.get("area_mm2")),
-            ("LATERAL SHIFT", "mm", a.get("shear"), math.hypot(b.get("shift_x", 0), b.get("shift_y", 0))),
-            ("TWIST / ROTATION", "°", a.get("twist"), b.get("twist")),
-            ("CENTRE x", "mm", a.get("cx_mm"), b.get("cx_mm"))]
+    rows = [("INDENTATION", "mm", "{:.2f}", a.get("depth") or 0.0, b.get("depth") or 0.0),
+            ("CONTACT AREA", "mm²", "{:.0f}", a.get("area_mm2") or 0.0, b.get("area_mm2") or 0.0),
+            ("SHEAR", "mm", "{:.2f}", a.get("shear") or 0.0, math.hypot(b.get("shift_x", 0), b.get("shift_y", 0)))]
     n = len(rows)
-    cw = (w - (n - 1) * 8) // n
-    for i, (lab, u, va, vb) in enumerate(rows):
-        x = x0 + i * (cw + 8)
-        panel(img, x, y0, cw, h, f"{lab}  ({u})", "CS · GS · Δ" if i == 0 else None)
-        text(img, fmt(va), (x + 12, y0 + 48), 17, COL_CS, "b")
-        text(img, fmt(vb), (x + cw // 2 - 4, y0 + 48), 17, COL_GS, "b")
-        d = None if va is None or vb is None else vb - va
-        text(img, ("Δ " + fmt(d, "{:+.2f}")) if d is not None else "Δ –", (x + cw - 12, y0 + 48), 13, DIM, "m", "rs")
+    cw = (w - (n - 1) * 10) // n
+    for i, (lab, u, f, va, vb) in enumerate(rows):
+        x = x0 + i * (cw + 10)
+        panel(img, x, y0, cw, h, lab)
+        top = max(abs(va), abs(vb), 1e-6)
+        bw = cw - 24 - 92
+        for k, (v, col, nm) in enumerate(((va, COL_CS, "CS"), (vb, COL_GS, "GS"))):
+            yy = y0 + 32 + k * 19
+            text(img, nm, (x + 12, yy + 9), 11, col, "b")
+            bar(img, x + 36, yy, bw - 12, abs(v) / top, col, h=10)
+            text(img, f"{f.format(v)} {u}", (x + cw - 12, yy + 10), 13, TXT, "b", "rs")
 
 
 SETTINGS = [  # (section, cfg key, field, label, kind, step, lo, hi)
@@ -555,7 +557,7 @@ def draw_all(G, chans, W, H, cfg, now):
             else:
                 SG.draw_simple(img, ch.S, ch.S["A"], W, H, HB)
     else:
-        diff_h = 70 if len(chans) == 2 else 0
+        diff_h = 0                                     # no comparison strip (asked: none under the split view)
         hw = (W - 30) // 2
         zref = None
         if cfg["view"]["same_z"] and len(chans) == 2:
