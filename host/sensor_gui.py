@@ -320,11 +320,13 @@ class Analysis:
         if c:
             self.sh.append((tn, A["shear_x"], A["shear_y"], float(g.sum()) if g is not None else A["area_frac"]))
         rate = 0.0
-        if len(self.sh) >= 4 and self.sh[-1][0] - self.sh[0][0] > 0.3:
+        if len(self.sh) >= 8 and self.sh[-1][0] - self.sh[0][0] > 0.3:
             l0, l1 = self.sh[0][3], self.sh[-1][3]
             if l0 > 0 and abs(l1 - l0) / l0 < 0.15:
-                rate = math.hypot(self.sh[-1][1] - self.sh[0][1], self.sh[-1][2] - self.sh[0][2]) / \
-                    (self.sh[-1][0] - self.sh[0][0])
+                a_, b_ = self.sh[:3], self.sh[-3:]          # mean of 3 samples at each end: frame noise averages out
+                dx = sum(q[1] for q in b_) / 3 - sum(q[1] for q in a_) / 3
+                dy = sum(q[2] for q in b_) / 3 - sum(q[2] for q in a_) / 3
+                rate = math.hypot(dx, dy) / (sum(q[0] for q in b_) / 3 - sum(q[0] for q in a_) / 3)
         if not c:
             self.s0 = None
         elif getattr(self, "s0", None) is None and A.get("depth", 0) > 0.05 and \
@@ -333,8 +335,13 @@ class Analysis:
         s0 = getattr(self, "s0", None)
         drift = math.hypot(A["shear_x"] - s0[0], A["shear_y"] - s0[1]) if c and s0 else 0.0
         A["shear_rate"], A["shear_drift"] = rate, drift
+        # resting level of the slip score (camera noise at 40 fps): incipient must stand out of it
+        self.z_base = getattr(self, "z_base", 0.1)
         # GROSS: the sensor's slip flag, OR a clear slide seen by any cue (score >= half the sensor threshold,
         # shear moving >= 0.35 mm/s, or drifted >= 0.35 mm since the grip settled). Held 0.5 s so it is seen.
+        # INCIPIENT: a smaller cue that lasts >= 0.25 s (one noisy frame is not a slip)
+        inc = c and (z > max(0.3, 2.5 * self.z_base) or rate > 0.15 or drift > 0.2)
+        self.inc_t = (getattr(self, "inc_t", None) or tn) if inc else None
         if not c:
             A["slip_cls"] = "NO CONTACT"
             self.gross_until = 0.0
@@ -343,10 +350,17 @@ class Analysis:
             self.gross_until = tn + 0.5
         elif tn < getattr(self, "gross_until", 0.0):
             A["slip_cls"] = "GROSS SLIP"
-        elif z > 0.15 or rate > 0.12 or drift > 0.12:
+        elif inc and tn - self.inc_t >= 0.25:
             A["slip_cls"] = "INCIPIENT SLIP"
         else:
             A["slip_cls"] = "STICK"
+        if A["slip_cls"] == "STICK" and c:
+            self.z_base = 0.97 * self.z_base + 0.03 * min(z, 0.5)
+        # the object holds still again (shear not moving for 1 s): that is the new settled grip -> drift 0
+        self.still_t = (getattr(self, "still_t", None) or tn) if c and rate < 0.04 else None
+        if c and self.still_t is not None and tn - self.still_t > 1.0 and drift > 0.05:
+            self.s0 = (A["shear_x"], A["shear_y"])
+            self.still_t = tn
         if A["slip_cls"] == "GROSS SLIP" and drift > 0.35 and rate < 0.05:
             self.s0 = (A["shear_x"], A["shear_y"])              # settled again after the slide: new reference
         # load: indented volume (mm^3) from the depth grid (cell area x depth)
