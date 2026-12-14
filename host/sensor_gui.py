@@ -93,15 +93,50 @@ def text(img, t, xy, px=13, c=TXT, w="r", anchor="ls"):
                     cv2.LINE_AA)
 
 
+_PATCH = {}
+
+
+def _patch(t, px, w, c):
+    """the text rendered once as a small alpha mask + its anchor offsets (cached)"""
+    key = (t, px, w)
+    m = _PATCH.get(key)
+    if m is None:
+        f = _font(px, w)
+        x0, y0, x1, y1 = f.getbbox(t, anchor="ls")
+        W_, H_ = max(1, x1 - x0 + 2), max(1, y1 - y0 + 2)
+        im = Image.new("L", (W_, H_), 0)
+        ImageDraw.Draw(im).text((-x0 + 1, -y0 + 1), t, font=f, fill=255, anchor="ls")
+        m = (np.asarray(im, np.float32) / 255.0, x0 - 1, y0 - 1, f.getlength(t))
+        if len(_PATCH) > 4000:
+            _PATCH.clear()
+        _PATCH[key] = m
+    return m
+
+
 def flush(img):
+    """draw the queued texts: each one is a cached alpha patch blended into the image (fast)"""
     q = _TQ.pop(id(img), None)
     if not q or not PIL_OK:
         return img
-    im = Image.fromarray(img)                       # BGR data; the colours are given as BGR too
-    d = ImageDraw.Draw(im)
-    for t, xy, px, c, w, anchor in q:
-        d.text(xy, t, font=_font(px, w), fill=tuple(int(v) for v in c), anchor=anchor)
-    img[:] = np.asarray(im)
+    H_, W_ = img.shape[:2]
+    for t, (x, y), px, c, w, anchor in q:
+        if not t:
+            continue
+        a_, ox, oy, tl = _patch(t, px, w, c)
+        if anchor[0] == "m":
+            x -= tl / 2.0
+        elif anchor[0] == "r":
+            x -= tl
+        if len(anchor) > 1 and anchor[1] == "m":
+            y += px * 0.36
+        X0, Y0 = int(round(x + ox)), int(round(y + oy))
+        h_, w_ = a_.shape
+        xa, ya, xb, yb = max(0, X0), max(0, Y0), min(W_, X0 + w_), min(H_, Y0 + h_)
+        if xb <= xa or yb <= ya:
+            continue
+        al = a_[ya - Y0:yb - Y0, xa - X0:xb - X0, None]
+        roi = img[ya:yb, xa:xb]
+        roi[:] = (roi * (1.0 - al) + np.array(c, np.float32)[None, None, :] * al).astype(np.uint8)
     return img
 
 
@@ -525,14 +560,21 @@ def _pad_draw(img, x, y, w, h, A, gw, gh):
     if A.get("contact"):
         cv2.circle(img, (int(cx), int(cy)), 4, TXT, -1, cv2.LINE_AA)
         if A["shear"] > 0.02:
-            # shear arrow: direction of the gel shift, length exaggerated (x15 in pad scale, at least 48 px)
-            pxmm = w / gw
-            L = max(48.0, min(0.42 * min(w, h), A["shear"] * pxmm * 15.0))
+            # shear arrow: SOLID, from the contact centre; reaches the pad edge at 0.2 mm (min 45 %)
             ux, uy = A["shear_x"] / A["shear"], A["shear_y"] / A["shear"]
-            ex_, ey_ = cx + ux * L, cy + uy * L
-            cv2.arrowedLine(img, (int(cx), int(cy)), (int(ex_), int(ey_)), tint(ORANGE, 0.35), 9, cv2.LINE_AA,
-                            tipLength=0.3)
-            cv2.arrowedLine(img, (int(cx), int(cy)), (int(ex_), int(ey_)), ORANGE, 4, cv2.LINE_AA, tipLength=0.3)
+            reach = 0.5 * min(w, h) - 6
+            L = reach * float(np.clip(A["shear"] / 0.2, 0.45, 1.0))
+            sw_, hl, hw = max(5.0, L * 0.09), max(14.0, L * 0.28), max(12.0, L * 0.2)
+            nx_, ny_ = -uy, ux
+            bx_, by_ = cx + ux * (L - hl), cy + uy * (L - hl)
+            poly = np.array([[cx + nx_ * sw_, cy + ny_ * sw_], [bx_ + nx_ * sw_, by_ + ny_ * sw_],
+                             [bx_ + nx_ * hw, by_ + ny_ * hw], [cx + ux * L, cy + uy * L],
+                             [bx_ - nx_ * hw, by_ - ny_ * hw], [bx_ - nx_ * sw_, by_ - ny_ * sw_],
+                             [cx - nx_ * sw_, cy - ny_ * sw_]], np.int32)
+            ov = img.copy()
+            cv2.fillPoly(ov, [poly], ORANGE, cv2.LINE_AA)
+            cv2.addWeighted(ov, 0.85, img, 0.15, 0, img)
+            cv2.polylines(img, [poly], True, tint(ORANGE, 1.0) if not DARK else ORANGE, 1, cv2.LINE_AA)
             lab = f"{A['shear']:.2f} mm" + (f" · {A['shear_force']:.2f} N" if A.get("shear_force") is not None
                                             else "")
             text(img, "shear  " + lab, (x + 10, y + h - 10), 12, ORANGE, "b")
@@ -583,6 +625,7 @@ def draw_simple(img, S, A, W, H, HB):
     tile_w = (LW - 16 - 2 * 8) // 3
     tile_h = int(tile_w * 0.72)
     tiles = S.get("tiles")
+    S["tile_boxes"] = [(10 + k * (tile_w + 8) + 6, y0 + 28, tile_w - 12, tile_h - 4) for k in range(3)]
     for k, t in enumerate(["CAMERA", "FLOW", "DEPTH"]):
         x = 10 + k * (tile_w + 8)
         panel(img, x, y0, tile_w, tile_h + 30, t, f"{A.get('depth', 0):.2f} mm" if k == 2 else None)
@@ -706,6 +749,16 @@ def draw_simple(img, S, A, W, H, HB):
             Q = np.array([[gx0 + gw_ - gw_ * (now - t) / 10.0, gy0 + gh_ - 2 - (gh_ - 4) * max(0.0, v) / top]
                           for t, v in pts], np.int32)
             cv2.polylines(img, [Q], False, col, 2, cv2.LINE_AA)
+
+
+def paste_tiles(img, S):
+    """between full redraws: only the three camera tiles are refreshed (cheap)"""
+    tiles, boxes = S.get("tiles"), S.get("tile_boxes")
+    if tiles is None or not boxes:
+        return img
+    for t_, (x, y, w, h) in zip(tiles, boxes):
+        img[y:y + h, x:x + w] = cv2.resize(t_, (w, h), interpolation=cv2.INTER_AREA)
+    return img
 
 
 def draw(S, W, H):
@@ -942,7 +995,7 @@ class Live:
             s.settimeout(0.5)
         ep, fp = self.es.getsockname()[1], self.fs.getsockname()[1]
         cmd = [sys.executable, os.path.join(HERE, "run_sensor_dual.py"), "single", f"--usb={usb}",
-               f"--embed={ep}", "--embed-tiles", "--embed-w=1500", f"--udp=127.0.0.1:{fp}", f"--udp-grid={grid_n}"] + extra
+               f"--embed={ep}", "--embed-tiles", "--embed-w=960", f"--udp=127.0.0.1:{fp}", f"--udp-grid={grid_n}"] + extra
         # one camera only: the sensor's 3-camera defaults (display 10 Hz, depth 7.5 Hz) make the view choppy
         if not any(a_.startswith("--display-hz=") for a_ in extra):
             cmd.append("--display-hz=30")
@@ -1266,10 +1319,18 @@ def main():
                 t_surf = now
                 S["surf_img"] = None
             emb_id = id(src.emb) if not demo else now
-            if emb_id != S.get("_last_emb") or S.get("surf_img") is None or now - S.get("_last_draw", 0) > 0.1:
+            full = S.get("surf_img") is None or now - S.get("_last_full", 0) > 0.1 or S.get("_base") is None \
+                or FULL or demo
+            if full or emb_id != S.get("_last_emb"):
                 S["_last_emb"], S["_last_draw"] = emb_id, now
                 t_d = time.monotonic()
-                cv2.imshow(WIN, draw(S, W, H))
+                if full:                                        # everything, at most 10 Hz
+                    S["_last_full"] = now
+                    S["_base"] = draw(S, W, H)
+                    frame = S["_base"]
+                else:                                           # new camera frame only: paste the tiles
+                    frame = paste_tiles(S["_base"], S)
+                cv2.imshow(WIN, frame)
                 pc = S.setdefault("_pc", {"t": now, "gui": 0, "draw": 0.0, "emb": 0, "feat": 0})
                 pc["gui"] += 1
                 pc["draw"] += time.monotonic() - t_d
