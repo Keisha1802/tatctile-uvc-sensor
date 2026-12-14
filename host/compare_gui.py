@@ -306,14 +306,14 @@ def card(img, x, y, w, h, title, val, sub=None, px=21):
         text(img, sub, (x + 12, y + h - 9), 11, DIM)
 
 
-def gs_tiles(img, ch, x, y, tw, th, which=(1, 2), gap=8):
-    """GelSight pictures: 0 camera, 1 camera with the marker arrows, 2 height map"""
+def gs_tiles(img, ch, x, y, tw, th, which=(0, 2), gap=8):
+    """GelSight pictures: 0 camera with the marker arrows, 1 difference to the zeroed gel, 2 height map"""
     S, A = ch.S, ch.S["A"]
     tiles = S.get("tiles")
     S["tile_boxes"] = []
-    labs = {0: ("CAMERA", None),
-            1: ("MARKERS (arrows ×5)" if len(which) == 3 else "CAMERA  ·  MARKERS (arrows ×5)",
+    labs = {0: ("CAMERA  ·  MARKERS ×5" if len(which) == 3 else "CAMERA  ·  MARKERS (arrows ×5)",
                 f"{A.get('n_markers', 0)}/{A.get('n_ref', 0)}"),
+            1: ("DIFFERENCE", "vs zeroed gel"),
             2: ("HEIGHT MAP", f"{max(A.get('peak', 0), 0.2):.2f} mm")}
     for k, idx in enumerate(which):
         t, r = labs[idx]
@@ -327,8 +327,9 @@ def gs_tiles(img, ch, x, y, tw, th, which=(1, 2), gap=8):
                                                                               interpolation=cv2.INTER_AREA)
         else:
             text(img, "waiting ...", (xx + tw // 2, y + 30 + th // 2), 12, FAINT, "r", "ms")
-    if len(which) == 2:
-        S["tile_boxes"] = [None] + S["tile_boxes"]          # keep tile index -> box (paste_tiles zips them)
+    if len(which) == 2:                                     # keep tile index -> box (paste_tiles zips them)
+        b = S["tile_boxes"]
+        S["tile_boxes"] = [b[0], None, b[1]]
 
 
 def gs_surface(img, ch, x, y, w, h, zref, right="drag = orbit   wheel = zoom"):
@@ -368,7 +369,7 @@ def draw_gs_full(img, ch, W, H):
     y0 = HB + 10
     tw = (LW - 10 - 8) // 2
     th = int(tw * 0.75)
-    gs_tiles(img, ch, 10, y0, tw, th)
+    gs_tiles(img, ch, 10, y0, tw, th, which=(0, 2))
     sy = y0 + th + 38
     gs_surface(img, ch, 10, sy, LW - 10, H - sy - 14, None)
     x0, cw = LW + 10, W - LW - 20
