@@ -395,7 +395,24 @@ class GelSightLive:
         if mk.any():
             gx = cv2.inpaint(gx, mk, 3, cv2.INPAINT_TELEA)
             gy = cv2.inpaint(gy, mk, 3, cv2.INPAINT_TELEA)
+        vm = self._valid()
+        gx[~vm], gy[~vm] = 0.0, 0.0                    # dark, vignetted border: no slope (no corner noise)
         return poisson_dct(gx, gy)
+
+    def _valid(self):
+        """the usable gel area: a rounded rectangle 'edge' px inside the image (the corners of the Mini's
+        image are dark and give noisy normals, which the integration spreads into the height map)"""
+        e = int(getattr(self, "edge", 14))
+        if getattr(self, "_vm_e", None) != e:
+            m = np.zeros((H_IMG, W_IMG), np.uint8)
+            r = 40
+            x0, y0, x1, y1 = e, e, W_IMG - 1 - e, H_IMG - 1 - e
+            cv2.rectangle(m, (x0 + r, y0), (x1 - r, y1), 255, -1)
+            cv2.rectangle(m, (x0, y0 + r), (x1, y1 - r), 255, -1)
+            for cx, cy in ((x0 + r, y0 + r), (x1 - r, y0 + r), (x0 + r, y1 - r), (x1 - r, y1 - r)):
+                cv2.circle(m, (cx, cy), r, 255, -1)
+            self._vm, self._vm_e = m > 0, e
+        return self._vm
 
     def _run(self):
         n_zero, z_acc, ref_img = 0, None, None
@@ -429,6 +446,12 @@ class GelSightLive:
             if sg == 0:                                                      # auto: the press is the bigger side
                 sg = 1.0 if d.max() >= -d.min() else -1.0
             d = cv2.GaussianBlur((sg * d).astype(np.float32), (0, 0), 1.5)
+            vm = self._valid()
+            d -= float(np.median(d[vm]))                # the flat (untouched) gel at 0: no overall drift
+            d[~vm] = 0.0
+            dp = getattr(self, "_d_ema", None)          # light temporal smoothing (camera noise)
+            d = d if dp is None or dp.shape != d.shape else 0.6 * d + 0.4 * dp
+            self._d_ema = d
             self.post(self, img, d, now, len(tq) / max(now - tq[0], 1e-3), ref_img)
             self.proc_ms = 0.8 * self.proc_ms + 0.2 * 1000 * (time.monotonic() - t_p)
             if not self.status.startswith(("zeroing", "camera lost")):
