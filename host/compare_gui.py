@@ -299,8 +299,9 @@ def draw_half(img, ch, x0, y0, w, h, zref):
         xx = xc + k * colw
         pv = cls.get(key, 0.0) if cls else 0.0
         on = key == best and A.get("contact")
-        text(img, lab, (xx, y + 16), 11, TXT if on else DIM, "b" if on else "r")
-        text(img, f"{100 * pv:.0f}%", (xx, y + 38), 16, TEAL if on else DIM, "b")
+        text(img, lab, (xx, y + 26), 12, TXT if on else DIM, "b" if on else "r")      # "ball 90%" on one line
+        text(img, f"{100 * pv:.0f}%", (xx + text_w(lab, 12, "b" if on else "r") + 6, y + 26), 13,
+             TEAL if on else DIM, "b")
 
 
 def card(img, x, y, w, h, title, val, sub=None, px=21):
