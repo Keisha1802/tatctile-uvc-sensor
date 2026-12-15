@@ -266,7 +266,7 @@ def view_depth(g, gw=25.0, mm=None, iters=8):
     ~0.6 mm before the camera sees it; Richardson-Lucy deconvolution (depth_deconv.py, the same as the
     sensor program's own DEPTH picture) undoes that -> sharp contours. The numbers keep the plain depth."""
     if mm is None:                                         # same flag as the sensor program: --deconv=MM (0 = off)
-        mm = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--deconv=")), 0.6)
+        mm = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--deconv=")), 0.0)   # off by default
     if g is None or mm <= 0 or "--no-deconv" in sys.argv or not np.any(g > 1e-3):
         return g
     try:
@@ -1489,7 +1489,7 @@ def main():
                 if g_ is not None:
                     # DE-NOISE the depth grid: temporal average + a noise floor (soft threshold); flat when no contact
                     gp = S.get("_g_ema")
-                    g_ = g_ if gp is None or gp.shape != g_.shape else 0.55 * g_ + 0.45 * gp
+                    g_ = g_ if gp is None or gp.shape != g_.shape else 0.8 * g_ + 0.2 * gp   # light: depth keeps up with the flow
                     S["_g_ema"] = g_
                     g_ = clean_depth(np.clip(g_ - NOISE_FLOOR, 0, None))
                     if not S["f"].get("contact"):

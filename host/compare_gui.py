@@ -88,7 +88,7 @@ class Chan:
         g = None if src.g is None else src.g.astype(np.float32) * sc
         if g is not None:
             gp = S.get("_g_ema")
-            g = g if gp is None or gp.shape != g.shape else 0.55 * g + 0.45 * gp
+            g = g if gp is None or gp.shape != g.shape else 0.8 * g + 0.2 * gp
             S["_g_ema"] = g
             g = SG.clean_depth(np.clip(g - float(c.get("noise_floor", 0.0)), 0, None))
             if not f.get("contact"):
