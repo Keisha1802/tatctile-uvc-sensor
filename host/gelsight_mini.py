@@ -410,7 +410,8 @@ class GelSightLive:
 
     def __init__(self, dev=None, model=None, gpu=True, sign=0, grid=(30, 40), fps=25, rel=0.3):
         self.emb, self.f, self.g, self.events, self.new_f = None, {}, None, [], False
-        self.status = "starting"
+        self.status, self.A, self.d = "starting", {}, None
+        self.B = _Backend(gpu)                                # GPU (CuPy) for the depth maths when available
         self.sign, self.grid, self.rel = sign, grid, rel
         self.gw, self.gh = W_IMG * MMPP, H_IMG * MMPP      # 20.3 x 15.2 mm
         self.stop = False
