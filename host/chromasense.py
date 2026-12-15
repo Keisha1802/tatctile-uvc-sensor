@@ -62,6 +62,7 @@ class SensorConfig:
     tracking_mode: str = "single"   # "single" | "adaptive"
     flow_scale: int = 1
     flow_workers: int = 0           # >1: DIS flow of successive frames in N parallel processes (single mode)
+    flow_noise_k: float = 2.5       # depth only: flow changes below k x that pixel's own resting noise -> 0 (0=off)
     dis_preset: str = "ultrafast"
     dis_finest_scale: int = 1
     dis_grad_iters: int = 16
@@ -785,9 +786,10 @@ class TactileSensor:
         if fm is not None:
             flow = flow * fm[..., None]
 
+        flow_d = self._noise_cut(flow, flow_raw)          # the flow for the DEPTH (per-pixel noise cut)
         depth = None
         if self.cfg.enable_depth:
-            depth = self.depth.compute(flow)
+            depth = self.depth.compute(flow_d)
             if self.mask is not None:
                 depth = depth * self.mask
             if fm is not None:
@@ -798,8 +800,35 @@ class TactileSensor:
                 kk = cv2.getStructuringElement(
                     cv2.MORPH_ELLIPSE, (self.cfg.depth_open, self.cfg.depth_open))
                 depth = cv2.morphologyEx(depth, cv2.MORPH_OPEN, kk)
-        return {"roi": roi, "gray": gray, "flow": flow, "flow_raw": flow_raw,
+        return {"roi": roi, "gray": gray, "flow": flow, "flow_raw": flow_raw, "flow_depth": flow_d,
                 "depth": depth, "stack": self.tracker.stack_size}
+
+    def _noise_cut(self, flow, flow_raw):
+        """per-pixel noise cut for the depth (like the GelSight slope cut): every pixel's resting flow noise is
+        learned while nothing touches the gel (mean |flow| small) and flow below k x that noise is dropped
+        (non-negative garrote: little bias on real deformation). Slip / shear / SlipNet keep the plain flow."""
+        k = float(getattr(self.cfg, "flow_noise_k", 0.0) or 0.0)
+        if k <= 0:
+            return flow
+        f2 = flow_raw[..., 0] ** 2 + flow_raw[..., 1] ** 2
+        var = getattr(self, "_fvar", None)
+        if var is None or var.shape != f2.shape:
+            self._fvar, self._fn = np.zeros_like(f2), 0
+            var = self._fvar
+        if float(np.sqrt(f2).mean()) < 0.3:             # at rest: learn the noise (slow average)
+            a = 0.05 if self._fn > 20 else 1.0 / (self._fn + 1)
+            var *= (1 - a)
+            var += a * f2
+            self._fn += 1
+            self._fsig = None
+        if self._fn < 10:                               # not learned yet
+            return flow
+        if getattr(self, "_fsig", None) is None:
+            self._fsig = cv2.GaussianBlur(np.sqrt(var).astype(np.float32), (0, 0), 4.0) + 1e-3
+        t2 = (k * self._fsig) ** 2
+        m2 = flow[..., 0] ** 2 + flow[..., 1] ** 2
+        g = np.where(m2 > t2, 1.0 - t2 / np.maximum(m2, 1e-12), 0.0).astype(np.float32)
+        return flow * g[..., None]
 
 
 # ====================== VISUALISASI ======================
