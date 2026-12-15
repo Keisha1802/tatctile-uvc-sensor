@@ -245,6 +245,7 @@ def clean_depth(g, keep=0.15, border_frac=0.6):
                 v = np.column_stack([np.ones(len(hy)), hx, hy, hx * hx, hy * hy, hx * hy]) @ coef
                 g[hy, hx] = np.clip(v, 0, 1.3 * g[ys, xs].max()).astype(np.float32)
     g = cv2.bilateralFilter(g, 5, 0.04, 1.5)               # edge-preserving: flat faces stay flat, edges sharp
+    g = cv2.GaussianBlur(g, (0, 0), 0.5)
     m = (g > 1e-4).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     if n <= 2:
@@ -1395,15 +1396,9 @@ def main():
         if e is None:
             return None
         w3 = e.shape[1] // 3
-        gv = S.get("g_view", S.get("g"))
-        key = S.get("_tkey")                           # the SAME objects as last time? (kept referenced)
-        if key is not None and key[0] is e and key[1] is gv:
-            return S["_tiles"]
-        key = (e, gv)
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if "--raw-depth" not in sys.argv:              # depth tile from the cleaned grid
-            t[2] = depth_tile(gv, t[2].shape)
-        S["_tkey"], S["_tiles"] = key, t
+            t[2] = depth_tile(S.get("g_view", S.get("g")), t[2].shape)
         return t
 
     if shot:                                     # a preview without a screen (demo frames)
@@ -1495,7 +1490,7 @@ def main():
                 if g_ is not None:
                     # DE-NOISE the depth grid: temporal average + a noise floor (soft threshold); flat when no contact
                     gp = S.get("_g_ema")
-                    g_ = g_ if gp is None or gp.shape != g_.shape else 0.8 * g_ + 0.2 * gp   # light: depth keeps up with the flow
+                    g_ = g_ if gp is None or gp.shape != g_.shape else 0.55 * g_ + 0.45 * gp
                     S["_g_ema"] = g_
                     g_ = clean_depth(np.clip(g_ - NOISE_FLOOR, 0, None))
                     if not S["f"].get("contact"):

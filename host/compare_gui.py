@@ -89,7 +89,7 @@ class Chan:
         g = None if src.g is None else src.g.astype(np.float32) * sc
         if g is not None:
             gp = S.get("_g_ema")
-            g = g if gp is None or gp.shape != g.shape else 0.8 * g + 0.2 * gp
+            g = g if gp is None or gp.shape != g.shape else 0.55 * g + 0.45 * gp
             S["_g_ema"] = g
             g = SG.clean_depth(np.clip(g - float(c.get("noise_floor", 0.0)), 0, None))
             if not f.get("contact"):
@@ -150,15 +150,9 @@ class Chan:
         if e is None:
             return None
         w3 = e.shape[1] // 3
-        gv = self.S.get("g_view", self.S.get("g"))
-        key = getattr(self, "_tkey", None)              # the SAME objects as last time? (kept referenced, so
-        if key is not None and key[0] is e and key[1] is gv:   # a new frame can never reuse their memory / id)
-            return self._tiles
-        key = (e, gv)
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if self.key == "cs":                           # ChromaSense depth tile from the cleaned grid
-            t[2] = SG.depth_tile(gv, t[2].shape)
-        self._tkey, self._tiles = key, t
+            t[2] = SG.depth_tile(self.S.get("g_view", self.S.get("g")), t[2].shape)
         return t
 
     def status(self, now):
