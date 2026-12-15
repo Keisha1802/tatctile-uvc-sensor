@@ -35,7 +35,7 @@ Keys:
   nogui = no windows, measurement only (--seconds=N)
   --dis=full = chromasense DIS settings (default in dual: lighter grad 12 / var 2)
   --sensitive = more sensitive surface (full DIS, sigma 1.8, depth gate 0.02, open 2); --work=300x400 = finer grid
-  --flow-workers=N = DIS flow of N successive frames in N parallel processes (single tracking; --contour = 3)
+  --flow-workers=N = DIS flow of N successive frames in N parallel processes (single tracking; adds N-1 frames delay; off)
   --depth-hz=N = depth rate per camera (default 7.5 = every 2nd frame; 15 or 0 = every
                frame). Flow, slip, contact, auto-reference always run at the camera rate.
   gpu = depth of both cameras on the NVIDIA GPU (CuPy, Jetson), checked against the CPU
@@ -1501,8 +1501,8 @@ def main():
                   "grid 300x400")
         # PARALLEL FLOW: --flow-workers=N computes the DIS flow of N successive frames at the same time in
         # N processes (single tracking mode). --contour (heavy: full DIS on 300x400) uses 3 unless set.
-        fw_ = next((int(a_.split("=", 1)[1]) for a_ in args if a_.startswith("--flow-workers=")),
-                   3 if "--contour" in args else 0)
+        fw_ = next((int(a_.split("=", 1)[1]) for a_ in args if a_.startswith("--flow-workers=")), 0)
+        # (OFF by default, also with --contour: parallel flow returns each frame 1-2 frames LATER -> not real time)
         if fw_ > 1:
             base.flow_workers = fw_
             print(f"[INFO] parallel flow: {fw_} DIS processes (result {fw_ - 1} frame(s) later)")
