@@ -291,17 +291,17 @@ def draw_half(img, ch, x0, y0, w, h, zref):
         text(img, f"{O['w']:.1f} × {O['h']:.1f} mm", (x0 + 66, y + 40), 11, DIM, "m")
     else:
         text(img, "no contact", (x0 + 66, y + 21), 14, FAINT, "m")
-    best = max(cls, key=cls.get) if cls else None
-    xc = x0 + 66 + 170                                     # object class as numbers (no bars)
-    colw = (x0 + w - 16 - xc) // 4
-    for k, (key, lab) in enumerate([("sphere", "ball"), ("cylinder", "cylinder"), ("box", "flat / box"),
-                                    ("star", "star")]):
-        xx = xc + k * colw
-        pv = cls.get(key, 0.0) if cls else 0.0
-        on = key == best and A.get("contact")
-        text(img, lab, (xx, y + 26), 12, TXT if on else DIM, "b" if on else "r")      # "ball 90%" on one line
-        text(img, f"{100 * pv:.0f}%", (xx + text_w(lab, 12, "b" if on else "r") + 6, y + 26), 13,
-             TEAL if on else DIM, "b")
+    # object: only the most likely class as a word; "(unsure)" when it is below 60 %
+    xc = x0 + 66 + 170
+    text(img, "OBJECT", (xc, y + 20), 11, DIM, "b")
+    if A.get("contact") and cls:
+        best = max(cls, key=cls.get)
+        name = {"sphere": "ball", "cylinder": "cylinder", "box": "flat / box", "star": "star"}.get(best, best)
+        text(img, name, (xc + 62, y + 21), 15, TXT, "b")
+        if cls[best] < 0.6:
+            text(img, "(unsure)", (xc + 62 + text_w(name, 15, "b") + 8, y + 21), 12, ORANGE, "m")
+    else:
+        text(img, "–", (xc + 62, y + 21), 14, FAINT, "m")
 
 
 def card(img, x, y, w, h, title, val, sub=None, px=21):
