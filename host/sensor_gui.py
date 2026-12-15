@@ -1396,9 +1396,10 @@ def main():
             return None
         w3 = e.shape[1] // 3
         gv = S.get("g_view", S.get("g"))
-        key = (id(e), id(gv))
-        if S.get("_tkey") == key:                      # nothing new: reuse
+        key = S.get("_tkey")                           # the SAME objects as last time? (kept referenced)
+        if key is not None and key[0] is e and key[1] is gv:
             return S["_tiles"]
+        key = (e, gv)
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if "--raw-depth" not in sys.argv:              # depth tile from the cleaned grid
             t[2] = depth_tile(gv, t[2].shape)

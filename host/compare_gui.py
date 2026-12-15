@@ -151,9 +151,10 @@ class Chan:
             return None
         w3 = e.shape[1] // 3
         gv = self.S.get("g_view", self.S.get("g"))
-        key = (id(e), id(gv))
-        if getattr(self, "_tkey", None) == key:        # nothing new: no re-slicing / re-colouring every loop
+        key = getattr(self, "_tkey", None)              # the SAME objects as last time? (kept referenced, so
+        if key is not None and key[0] is e and key[1] is gv:   # a new frame can never reuse their memory / id)
             return self._tiles
+        key = (e, gv)
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if self.key == "cs":                           # ChromaSense depth tile from the cleaned grid
             t[2] = SG.depth_tile(gv, t[2].shape)
