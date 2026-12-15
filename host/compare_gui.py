@@ -292,16 +292,15 @@ def draw_half(img, ch, x0, y0, w, h, zref):
     else:
         text(img, "no contact", (x0 + 66, y + 21), 14, FAINT, "m")
     best = max(cls, key=cls.get) if cls else None
-    xc = x0 + 66 + 170
-    colw = (x0 + w - 16 - xc - 3 * 10) // 4
+    xc = x0 + 66 + 170                                     # object class as numbers (no bars)
+    colw = (x0 + w - 16 - xc) // 4
     for k, (key, lab) in enumerate([("sphere", "ball"), ("cylinder", "cylinder"), ("box", "flat / box"),
                                     ("star", "star")]):
-        xx = xc + k * (colw + 10)
+        xx = xc + k * colw
         pv = cls.get(key, 0.0) if cls else 0.0
         on = key == best and A.get("contact")
-        text(img, lab, (xx, y + 18), 11, TXT if on else DIM, "b" if on else "r")
-        text(img, f"{100 * pv:.0f}%", (xx + colw, y + 18), 11, TXT if on else DIM, "b", "rs")
-        bar(img, xx, y + 26, colw, pv, TEAL if on else BORDER, h=6)
+        text(img, lab, (xx, y + 16), 11, TXT if on else DIM, "b" if on else "r")
+        text(img, f"{100 * pv:.0f}%", (xx, y + 38), 16, TEAL if on else DIM, "b")
 
 
 def card(img, x, y, w, h, title, val, sub=None, px=21):
@@ -445,13 +444,21 @@ def draw_gs_half(img, ch, x0, y0, w, h, zref):
     gs_surface(img, ch, x0 + 14, y, w - 28, s_h, zref,
                "same height scale as the other sensor" if zref else "own height scale")
     y += s_h + 8
+    # the SAME five numbers as the ChromaSense column, in the same places
     third = (w - 28 - 16) // 3
-    nums = gs_numbers(A)
-    for i, (t, v) in enumerate([nums[0], nums[1], nums[2], nums[4], nums[5], nums[3]]):
-        card(img, x0 + 14 + (i % 3) * (third + 8), y + (i // 3) * 76, third, 70, t, v, px=19)
-    y += 2 * 76
-    for i, (t, v, sub) in enumerate(gs_markers(A)):
-        card(img, x0 + 14 + i * (third + 8), y, third, 76, t, v, sub, 17)
+    half = (3 * third + 16 - 8) // 2
+    nums = [("INDENTATION", f"{A.get('depth', 0):.2f} mm"),
+            ("CONTACT AREA", f"{A.get('area_mm2', 0):.0f} mm²"),
+            ("SHEAR", f"{math.hypot(A.get('shift_x', 0), A.get('shift_y', 0)):.2f} mm"),
+            ("TWIST", f"{A.get('twist', 0):+.1f}°"),
+            ("CENTRE", f"{A.get('cx_mm', 0):+.1f}, {A.get('cy_mm', 0):+.1f} mm")]
+    for i, (t, v) in enumerate(nums):
+        if i < 3:
+            cx_, cy_, ww = x0 + 14 + i * (third + 8), y, third
+        else:
+            cx_, cy_, ww = x0 + 14 + (i - 3) * (half + 8), y + 62, half
+        panel(img, cx_, cy_, ww, 56, t)
+        text(img, v, (cx_ + 12, cy_ + 45), 19, TXT, "b")
 
 
 def paste_tiles(img, S):
