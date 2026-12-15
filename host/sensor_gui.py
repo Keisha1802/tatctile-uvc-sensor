@@ -245,6 +245,7 @@ def clean_depth(g, keep=0.15, border_frac=0.6):
                 v = np.column_stack([np.ones(len(hy)), hx, hy, hx * hx, hy * hy, hx * hy]) @ coef
                 g[hy, hx] = np.clip(v, 0, 1.3 * g[ys, xs].max()).astype(np.float32)
     g = cv2.bilateralFilter(g, 5, 0.04, 1.5)               # edge-preserving: flat faces stay flat, edges sharp
+    g = cv2.GaussianBlur(g, (0, 0), 0.5)
     m = (g > 1e-4).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     if n <= 2:
@@ -266,7 +267,7 @@ def view_depth(g, gw=25.0, mm=None, iters=8):
     ~0.6 mm before the camera sees it; Richardson-Lucy deconvolution (depth_deconv.py, the same as the
     sensor program's own DEPTH picture) undoes that -> sharp contours. The numbers keep the plain depth."""
     if mm is None:                                         # same flag as the sensor program: --deconv=MM (0 = off)
-        mm = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--deconv=")), 0.6)
+        mm = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--deconv=")), 0.0)   # off by default (yesterday's version)
     if g is None or mm <= 0 or "--no-deconv" in sys.argv or not np.any(g > 1e-3):
         return g
     try:
