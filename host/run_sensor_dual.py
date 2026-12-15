@@ -35,6 +35,7 @@ Keys:
   nogui = no windows, measurement only (--seconds=N)
   --dis=full = chromasense DIS settings (default in dual: lighter grad 12 / var 2)
   --sensitive = more sensitive surface (full DIS, sigma 1.8, depth gate 0.02, open 2); --work=300x400 = finer grid
+  --flow-workers=N = DIS flow of N successive frames in N parallel processes (single tracking; --contour = 3)
   --depth-hz=N = depth rate per camera (default 7.5 = every 2nd frame; 15 or 0 = every
                frame). Flow, slip, contact, auto-reference always run at the camera rate.
   gpu = depth of both cameras on the NVIDIA GPU (CuPy, Jetson), checked against the CPU
@@ -895,7 +896,7 @@ def _main_procs(devs, base, args, opts):
     for i, (nm, dev) in enumerate(zip(names, devs)):
         cfg_i = copy.deepcopy(base); cfg_i.roi_thresh = roi0[i]
         spec = dict(name=nm, dev=dev, cfg=cfg_i, sensor_w=opts["sensor_w"], usb_fps=USB_FPS, usb_size=USB_SIZE,
-                    cv_threads=max(1, (ncores - 1) // len(devs)),
+                    cv_threads=(2 if getattr(base, "flow_workers", 0) > 1 else max(1, (ncores - 1) // len(devs))),
                     flow_method=opts["flow_method"], nocalib=("nocalib" in args),
                     calib_dir=opts["calib_dir"], topt=opts["topt"], aopt=opts["aopt"],
                     edges=slog.edges, slip_rows=opts["slip_rows"], slip_cols=opts["slip_cols"],
@@ -1446,6 +1447,13 @@ def main():
             base.work_w, base.work_h = 300, 400
             print("[INFO] CONTOUR surface: full DIS, density sigma 2.0 px, guided filter r4, gate 0.03, open 3, "
                   "grid 300x400")
+        # PARALLEL FLOW: --flow-workers=N computes the DIS flow of N successive frames at the same time in
+        # N processes (single tracking mode). --contour (heavy: full DIS on 300x400) uses 3 unless set.
+        fw_ = next((int(a_.split("=", 1)[1]) for a_ in args if a_.startswith("--flow-workers=")),
+                   3 if "--contour" in args else 0)
+        if fw_ > 1:
+            base.flow_workers = fw_
+            print(f"[INFO] parallel flow: {fw_} DIS processes (result {fw_ - 1} frame(s) later)")
         for a_ in args:
             if a_.startswith("--work="):
                 base.work_w, base.work_h = (int(v) for v in a_.split("=", 1)[1].lower().split("x"))

@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict
 from typing import List, Optional, Tuple
 import json
+import time
 import numpy as np
 import cv2
 
@@ -60,6 +61,7 @@ class SensorConfig:
     # tracking
     tracking_mode: str = "single"   # "single" | "adaptive"
     flow_scale: int = 1
+    flow_workers: int = 0           # >1: DIS flow of successive frames in N parallel processes (single mode)
     dis_preset: str = "ultrafast"
     dis_finest_scale: int = 1
     dis_grad_iters: int = 16
@@ -313,6 +315,95 @@ def make_valid_mask(cfg):
     return cv2.GaussianBlur(mask, (0, 0), max(1.0, m / 3.0))
 
 
+# ====================== PARALLEL FLOW (frame-level) ======================
+def _flow_worker(in_q, out_q, cfg, core):
+    """one DIS in its own process: flow(baseline, frame) for the frames it is given (single tracking mode:
+    every frame is compared with the same baseline, so frames are independent -> they can run in parallel)"""
+    import os as _os
+    cv2.setNumThreads(1)
+    if core is not None:
+        try:
+            _os.sched_setaffinity(0, {core})
+        except (AttributeError, OSError):
+            pass
+    dis = make_dis(cfg)
+    base, ver = None, -1
+    while True:
+        m = in_q.get()
+        if m[0] == "quit":
+            return
+        if m[0] == "base":
+            base, ver = m[1], m[2]
+            continue
+        _, seq, cur = m
+        if base is None:
+            continue
+        s = cfg.flow_scale
+        if s > 1:
+            h, w = base.shape
+            f = dis.calc(cv2.resize(base, (w // s, h // s)), cv2.resize(cur, (w // s, h // s)), None)
+            f = cv2.resize(f, (w, h)) * float(s)
+        else:
+            f = dis.calc(base, cur, None)
+        out_q.put((seq, ver, f))
+
+
+class FlowPool:
+    """N DIS processes working on successive frames at the same time. The result for a frame comes back
+    N-1 frames later (latency (N-1)/fps, e.g. 2 frames = 50 ms at 40 fps) but N frames are done in the
+    time of one -> a heavy flow setting (--contour: full DIS, 300 x 400) keeps the camera rate."""
+
+    def __init__(self, cfg, n):
+        import multiprocessing as mp
+        import os as _os
+        ctx = mp.get_context("spawn")
+        self.n, self.ver, self.seq = n, 0, 0
+        self.out_q = ctx.Queue()
+        ncpu = _os.cpu_count() or 1
+        self.in_qs, self.procs = [], []
+        for i in range(n):
+            q = ctx.Queue()
+            p = ctx.Process(target=_flow_worker, args=(q, self.out_q, cfg, i % ncpu if ncpu > n else None),
+                            daemon=True)
+            p.start()
+            self.in_qs.append(q)
+            self.procs.append(p)
+        self.done = {}
+        print(f"[FLOW] {n} parallel DIS processes (frame-level; result latency {n - 1} frame(s))", flush=True)
+
+    def set_base(self, gray):
+        self.ver += 1
+        for q in self.in_qs:
+            q.put(("base", gray, self.ver))
+        self.done.clear()
+
+    def submit(self, gray):
+        self.seq += 1
+        self.in_qs[self.seq % self.n].put(("calc", self.seq, gray))
+        return self.seq
+
+    def get(self, seq, timeout=2.0):
+        import queue as _q
+        t_end = time.monotonic() + timeout
+        while seq not in self.done:
+            try:
+                s, v, f = self.out_q.get(timeout=max(0.01, t_end - time.monotonic()))
+            except _q.Empty:
+                return None
+            if v == self.ver:
+                self.done[s] = f
+            if time.monotonic() > t_end:
+                return None
+        return self.done.pop(seq)
+
+    def close(self):
+        for q in self.in_qs:
+            try:
+                q.put(("quit",))
+            except Exception:                              # noqa: BLE001
+                pass
+
+
 # ====================== TRACKER ======================
 @dataclass
 class _Ref:
@@ -336,6 +427,36 @@ class Tracker:
         self.stack = [_Ref(gray.copy(), zero)]
         self._idx = 0
         self._prev_flow = None
+        if self._pool_on():
+            self._pool.set_base(self.baseline)
+            self._pool_base = self.baseline
+            self._pending = []
+
+    def _pool_on(self):
+        n = int(getattr(self.cfg, "flow_workers", 0) or 0)
+        if n < 2 or self.cfg.tracking_mode != "single":
+            return False
+        if getattr(self, "_pool", None) is None:
+            self._pool, self._pending, self._last = FlowPool(self.cfg, n), [], None
+        return True
+
+    def _update_pool(self, cur):
+        """single mode, parallel: send this frame, return the flow of the frame sent N-1 frames ago"""
+        if self.baseline is not None and getattr(self, "_pool_base", None) is not self.baseline:
+            self._pool.set_base(self.baseline)          # baseline changed (reset / rebaseline)
+            self._pool_base = self.baseline
+            self._pending = []
+        self._pending.append((self._pool.submit(cur), cur))
+        if len(self._pending) < self._pool.n:
+            return self._last if self._last is not None else np.zeros((*cur.shape, 2), np.float32)
+        seq, c = self._pending.pop(0)
+        f = self._pool.get(seq)
+        if f is None:                                    # a lost / stale result: keep the last flow
+            return self._last if self._last is not None else np.zeros((*cur.shape, 2), np.float32)
+        flow = self._smooth(f)
+        self._maybe_rebaseline(c, flow)
+        self._last = flow
+        return flow
 
     def _smooth(self, flow):
         pf = self._prev_flow
@@ -379,6 +500,8 @@ class Tracker:
             self.reset(cur)
             return np.zeros((*cur.shape, 2), np.float32)
 
+        if self.cfg.tracking_mode == "single" and self._pool_on():
+            return self._update_pool(cur)
         if self.cfg.tracking_mode == "single":
             flow = self._smooth(self._calc(self.baseline, cur))
             self._maybe_rebaseline(cur, flow)
