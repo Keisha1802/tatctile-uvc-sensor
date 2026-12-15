@@ -20,6 +20,7 @@ Options:
     --gs-model=PATH          nnmini.pt (default: ~/GelsightMini/nnmini.pt)
     --gs-remote=IP:8485      the GelSight on another computer (that computer runs gs_stream_sender.py)
     --gs-cores=4,5           CPU core(s) for the GelSight process (default: the last two cores)
+    --gs-gpu                 GelSight depth maths on the GPU (CuPy; needs a SciPy that matches NumPy)
     --gs-hz=15               GelSight processing rate (own process, lower priority: the ChromaSense keeps its rate)
     --tab=cs|gs|split        start tab                   --size=1600x900
     -- ...                   everything after '--' goes to run_sensor_dual.py (ChromaSense)
@@ -149,9 +150,14 @@ class Chan:
         if e is None:
             return None
         w3 = e.shape[1] // 3
+        gv = self.S.get("g_view", self.S.get("g"))
+        key = (id(e), id(gv))
+        if getattr(self, "_tkey", None) == key:        # nothing new: no re-slicing / re-colouring every loop
+            return self._tiles
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if self.key == "cs":                           # ChromaSense depth tile from the cleaned grid
-            t[2] = SG.depth_tile(self.S.get("g_view", self.S.get("g")), t[2].shape)
+            t[2] = SG.depth_tile(gv, t[2].shape)
+        self._tkey, self._tiles = key, t
         return t
 
     def status(self, now):
@@ -648,7 +654,7 @@ def main():
             if opt(own, "gs-remote", None):                    # GelSight on another computer (gs_stream_sender.py)
                 gs_dev = "tcp:" + opt(own, "gs-remote", None)
             gs_src = GM.GelSightProcess(hz=opt(own, "gs-hz", 15.0, float), dev=gs_dev,   # no compromise: full rate
-                                        cores=opt(own, "gs-cores", None), gpu="--gs-cpu" not in own,
+                                        cores=opt(own, "gs-cores", None), gpu="--gs-gpu" in own,
                                         model=os.path.expanduser(opt(own, "gs-model", "") or "") or None,
                                         sign=cfg["gs"]["sign"], rel=cfg["gs"]["rel"])
             gs_src.set("cmin", cfg["gs"]["cmin"])

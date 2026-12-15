@@ -1395,9 +1395,14 @@ def main():
         if e is None:
             return None
         w3 = e.shape[1] // 3
+        gv = S.get("g_view", S.get("g"))
+        key = (id(e), id(gv))
+        if S.get("_tkey") == key:                      # nothing new: reuse
+            return S["_tiles"]
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if "--raw-depth" not in sys.argv:              # depth tile from the cleaned grid
-            t[2] = depth_tile(S.get("g_view", S.get("g")), t[2].shape)
+            t[2] = depth_tile(gv, t[2].shape)
+        S["_tkey"], S["_tiles"] = key, t
         return t
 
     if shot:                                     # a preview without a screen (demo frames)
