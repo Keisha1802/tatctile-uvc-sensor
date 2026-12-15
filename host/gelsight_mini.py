@@ -338,6 +338,73 @@ class GelPost:
         src.new_f = True
 
 
+class _Backend:
+    """array maths for the GelSight depth: NumPy + OpenCV on the CPU, or CuPy on the Jetson's GPU (same steps,
+    so the GelSight takes no CPU cores away from the ChromaSense). xp-style: xp, blur, dct2, idct2, put, get"""
+
+    def __init__(self, gpu=False):
+        self.gpu = False
+        if gpu:
+            try:
+                import cupy as cp
+                import cupyx.scipy.ndimage as ndi
+                import cupyx.scipy.fft as cfft
+                cp.zeros(4).sum()                       # a GPU is really there
+                self.xp, self._ndi, self._fft, self.gpu = cp, ndi, cfft, True
+            except Exception as e:                      # noqa: BLE001 - no CuPy / no GPU: CPU
+                print(f"[GELSIGHT] GPU not used ({type(e).__name__}: {e}) -> CPU", flush=True)
+        if not self.gpu:
+            self.xp = np
+
+    def put(self, a):
+        return self.xp.asarray(a) if self.gpu else a
+
+    def get(self, a):
+        return self.xp.asnumpy(a) if self.gpu else a
+
+    def blur(self, a, s):
+        if self.gpu:
+            return self._ndi.gaussian_filter(a, s, mode="mirror", truncate=3.0)
+        return cv2.GaussianBlur(a, (0, 0), s)
+
+    def dct2(self, a):
+        return self._fft.dctn(a, type=2, norm="ortho") if self.gpu else cv2.dct(a)
+
+    def idct2(self, a):
+        return self._fft.idctn(a, type=2, norm="ortho") if self.gpu else cv2.idct(a)
+
+
+def poisson_x(B, gx, gy):
+    """poisson_dct on either backend (float64 like cv2.dct)"""
+    xp = B.xp
+    gx, gy = gx.astype(xp.float64), gy.astype(xp.float64)
+    H, W = gx.shape
+    gxx = gx[:, list(range(1, W)) + [W - 1]] - gx[:, [0] + list(range(W - 1))]
+    gyy = gy[list(range(1, H)) + [H - 1], :] - gy[[0] + list(range(H - 1)), :]
+    f = gxx + gyy
+    b = xp.zeros(gx.shape)
+    b[0, 1:-2], b[-1, 1:-2] = -gy[0, 1:-2], gy[-1, 1:-2]
+    b[1:-2, 0], b[1:-2, -1] = -gx[1:-2, 0], gx[1:-2, -1]
+    r2 = 1 / math.sqrt(2)
+    b[0, 0] = r2 * (-gy[0, 0] - gx[0, 0])
+    b[0, -1] = r2 * (-gy[0, -1] + gx[0, -1])
+    b[-1, -1] = r2 * (gy[-1, -1] + gx[-1, -1])
+    b[-1, 0] = r2 * (gy[-1, 0] - gx[-1, 0])
+    f[0, 1:-2] -= b[0, 1:-2]
+    f[-1, 1:-2] -= b[-1, 1:-2]
+    f[1:-2, 0] -= b[1:-2, 0]
+    f[1:-2, -1] -= b[1:-2, -1]
+    f[0, -1] -= math.sqrt(2) * b[0, -1]
+    f[-1, -1] -= math.sqrt(2) * b[-1, -1]
+    f[-1, 0] -= math.sqrt(2) * b[-1, 0]
+    f[0, 0] -= math.sqrt(2) * b[0, 0]
+    fcos = B.dct2(f)
+    x, y = xp.meshgrid(xp.arange(1, W + 1), xp.arange(1, H + 1))
+    denom = 4 * ((xp.sin(0.5 * math.pi * x / W)) ** 2 + (xp.sin(0.5 * math.pi * y / H)) ** 2)
+    z = B.idct2(-fcos / denom)
+    return z + z.mean()
+
+
 class GelSightLive:
     """the GelSight Mini as a source with the same interface as sensor_gui.Live (emb, f, g, events, new_f)"""
 
@@ -354,6 +421,9 @@ class GelSightLive:
             try:
                 self.net = _Net(self.model, gpu)
                 self.status = "depth model ok"
+                if self.B.gpu:
+                    self.lut_x = self.B.put(self.net.lut)       # the colour -> slope table on the GPU
+                    print("[GELSIGHT] depth maths on the GPU (CuPy)", flush=True)
             except Exception as e:                             # bad / unreadable model file
                 self.status = f"no depth model ({type(e).__name__}: {e})"
         else:
@@ -465,26 +535,33 @@ class GelSightLive:
 
     # ---- depth from one 320 x 240 frame (mm, + = pressed in)
     def _grads(self, img):
-        """surface slopes (gx, gy) from the network, markers filled from around them"""
-        nx, ny = self.net.normals(img)
-        nz = np.sqrt(np.clip(1 - nx ** 2 - ny ** 2, 1e-6, None))
-        gx, gy = (-nx / nz).astype(np.float32), (-ny / nz).astype(np.float32)
-        mk = cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 0, 70)       # dark markers
+        """surface slopes (gx, gy) from the network, markers filled from around them (backend arrays)"""
+        B, xp = self.B, self.B.xp
+        if B.gpu:
+            q = (B.put(img) >> 1).astype(xp.int32)
+            o = self.lut_x[(q[..., 0] << 14) | (q[..., 1] << 7) | q[..., 2]]
+            nx, ny = o[..., 0], o[..., 1]
+        else:
+            nx, ny = self.net.normals(img)
+        nz = xp.sqrt(xp.clip(1 - nx ** 2 - ny ** 2, 1e-6, None))
+        gx, gy = (-nx / nz).astype(xp.float32), (-ny / nz).astype(xp.float32)
+        mk = cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 0, 70)       # dark markers (CPU, cheap)
         mk = cv2.dilate(mk, np.ones((3, 3), np.uint8), iterations=2)
-        if mk.any():                                   # fill the markers from around them (normalized blur:
-            ok = (mk == 0).astype(np.float32)          # ~1 ms, cv2.inpaint took ~40 % of the frame time)
-            den = cv2.GaussianBlur(ok, (0, 0), 3.0) + 1e-6
-            hole = mk > 0
-            gx[hole] = (cv2.GaussianBlur(gx * ok, (0, 0), 3.0) / den)[hole]
-            gy[hole] = (cv2.GaussianBlur(gy * ok, (0, 0), 3.0) / den)[hole]
+        if mk.any():                                   # fill the markers from around them (normalized blur)
+            hole = B.put(mk > 0)
+            ok = (~hole).astype(xp.float32)
+            den = B.blur(ok, 3.0) + 1e-6
+            gx = xp.where(hole, B.blur(gx * ok, 3.0) / den, gx).astype(xp.float32)
+            gy = xp.where(hole, B.blur(gy * ok, 3.0) / den, gy).astype(xp.float32)
         vm = self._valid()
         if not vm.all():
-            gx[~vm], gy[~vm] = 0.0, 0.0                # optional edge mask (Settings; 0 = off)
+            vmx = B.put(vm)
+            gx, gy = xp.where(vmx, gx, 0).astype(xp.float32), xp.where(vmx, gy, 0).astype(xp.float32)
         return gx, gy
 
     def _depth(self, img):
         gx, gy = self._grads(img)
-        return poisson_dct(gx, gy)
+        return self.B.get(poisson_x(self.B, gx, gy))
 
     @staticmethod
     def _detrend(d, vm):
@@ -545,30 +622,31 @@ class GelSightLive:
             tq = [t for t in tq if now - t < 1.0] + [now]
             t_p = time.monotonic()
             img = fr if fr.shape[:2] == (H_IMG, W_IMG) else crop_mini(fr)   # the sender may crop already
+            B, xp = self.B, self.B.xp
             if self.net is not None:
                 gx, gy = self._grads(img)
             else:
-                gx = gy = np.zeros((H_IMG, W_IMG), np.float32)
+                gx = gy = xp.zeros((H_IMG, W_IMG), xp.float32)
             if self.zero_req:
                 self.zero_req, n_zero, z_acc, ref_img = False, 0, None, None
                 self.status = "zeroing - do not touch"
             if n_zero < 20:                    # baseline (no contact): mean AND noise of every pixel's slope
                 if z_acc is None:
-                    z_acc = [np.zeros_like(gx, np.float64) for _ in range(4)]
+                    z_acc = [xp.zeros(gx.shape, xp.float64) for _ in range(4)]
                 z_acc[0] += gx
                 z_acc[1] += gy
-                z_acc[2] += gx.astype(np.float64) ** 2
-                z_acc[3] += gy.astype(np.float64) ** 2
+                z_acc[2] += gx.astype(xp.float64) ** 2
+                z_acc[3] += gy.astype(xp.float64) ** 2
                 n_zero += 1
                 ref_img = img.copy()
                 if n_zero == 20:
                     m_x, m_y = z_acc[0] / 20, z_acc[1] / 20
-                    s_x = np.sqrt(np.clip(z_acc[2] / 20 - m_x ** 2, 0, None))
-                    s_y = np.sqrt(np.clip(z_acc[3] / 20 - m_y ** 2, 0, None))
+                    s_x = xp.sqrt(xp.clip(z_acc[2] / 20 - m_x ** 2, 0, None))
+                    s_y = xp.sqrt(xp.clip(z_acc[3] / 20 - m_y ** 2, 0, None))
                     # noise per pixel (smoothed a little): the dark corners are noisier -> cut more there,
                     # without masking anything out
-                    s_ = cv2.GaussianBlur(np.maximum(s_x, s_y).astype(np.float32), (0, 0), 4.0)
-                    self._g0 = (m_x.astype(np.float32), m_y.astype(np.float32), s_ + 1e-3)
+                    s_ = B.blur(xp.maximum(s_x, s_y).astype(xp.float32), 4.0)
+                    self._g0 = (m_x.astype(xp.float32), m_y.astype(xp.float32), s_ + 1e-3)
                     self._zero_done = True
                     self.status = "ready" if self.net else "no depth model"
                 continue
@@ -577,13 +655,13 @@ class GelSightLive:
             dgx, dgy = gx - m_x, gy - m_y
             if k > 0:                          # slope changes smaller than k x the pixel's own noise = noise.
                 t2 = (k * s_) ** 2                 # non-negative garrote: zero below k*noise, almost no bias on
-                dgx = np.where(dgx * dgx > t2, dgx - t2 / np.where(dgx == 0, 1, dgx), 0).astype(np.float32)
-                dgy = np.where(dgy * dgy > t2, dgy - t2 / np.where(dgy == 0, 1, dgy), 0).astype(np.float32)
-            d = poisson_dct(dgx, dgy) * MMPP
+                dgx = xp.where(dgx * dgx > t2, dgx - t2 / xp.where(dgx == 0, 1, dgx), 0).astype(xp.float32)
+                dgy = xp.where(dgy * dgy > t2, dgy - t2 / xp.where(dgy == 0, 1, dgy), 0).astype(xp.float32)
+            d = poisson_x(B, dgx, dgy) * MMPP
             sg = float(self.sign)
             if sg == 0:                                                      # auto: the press is the bigger side
-                sg = 1.0 if d.max() >= -d.min() else -1.0
-            d = cv2.GaussianBlur((sg * d).astype(np.float32), (0, 0), 1.5)
+                sg = 1.0 if float(d.max()) >= -float(d.min()) else -1.0
+            d = B.get(B.blur((sg * d).astype(xp.float32), 1.5))      # back to the CPU (detrend: small)
             vm = self._valid()
             d = self._detrend(d, vm)                    # the flat (untouched) gel at 0: no tilt / ramp
             d[~vm] = 0.0
