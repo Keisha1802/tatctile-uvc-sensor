@@ -230,11 +230,120 @@ class CamPipe(threading.Thread):
                     traceback.print_exc()
                 time.sleep(0.02)
 
+    def _stage_b(self, frame, res, _t0, _c0, _t1, _c1):
+        """features, slip, SlipNet, publish, auto-reference (stage B: in its own thread with --flow-workers /
+        --pipeline, overlapping the next frame's flow in stage A)"""
+        out = dict(frame=frame, roi=None, flow=None, depth=None,
+                   E=float("nan"), dE=0.0, flow_mag=0.0)
+        if res is not None:
+            flow, roi = res["flow"], res["roi"]
+            if self.dworker is not None:
+                depth = self._dw_depth if self.depth_on else None   # refined in the worker
+            else:
+                depth = res.get("depth") if self.cfg.enable_depth else None
+                if depth is not None and self.refine.on:
+                    depth = self.refine(depth, self.cfg.depth_min)
+            depth_mm = (self.dcal.to_mm(depth, self.cfg.depth_min)
+                        if (depth is not None and self.dcal is not None
+                            and self.dcal.gain is not None) else None)
+            if self._shape != flow.shape[:2]:
+                self._grid = make_slip_grid(flow.shape[0], flow.shape[1],
+                                            self.slip_rows, self.slip_cols)
+                self._shape = flow.shape[:2]
+                self._prev_D = self._prev_E = self._t_prev = None
+            t_now = time.monotonic()
+            dt = (t_now - self._t_prev) if self._t_prev else 0.0
+            E, dE, vx, vy, mg, p90, D = slip_features(
+                flow, self._grid, self.slog.edges, self._prev_D, self._prev_E, dt)
+            self._prev_D, self._prev_E, self._t_prev = D, E, t_now
+            _t2 = time.perf_counter()
+            fmax = float(cv2.magnitude(flow[..., 0], flow[..., 1]).max())
+            if self.slog.recording:
+                cf = (float((depth > self.cfg.depth_min).mean())
+                      if depth is not None else float("nan"))
+                with self.slog_lock:
+                    self.slog.write(t_now, self.name_, E, dE, vx, vy, mg, p90,
+                                    fmax, cf, dt)
+            if self.tact is not None:
+                f_, ev_ = self.tact.update(flow, depth_mm if depth_mm is not None else depth,
+                                           E, dE, self.proc_fps, t_now)
+                sn_ = getattr(self, "slipnet", None)
+                if sn_ is not None:                # SlipNet on the same flow (training frame rate)
+                    sn_.push(flow, t_now)
+                    f_["slipnet"] = None if sn_.P is None else [float(v) for v in sn_.P]
+                for e_ in ev_:
+                    print(f"[TACTILE] {self.name_}: {e_}")
+                if self.ros is not None:
+                    self.ros.publish(self.name_, f_, ev_, depth_mm, self._shape_grid(res, t_now))
+                self._aref_n = getattr(self, "_aref_n", 0) + 1
+                if self.aref is not None and (self._aref_n % 2 == 0 or f_["contact"]):
+                    why = self.aref.update(flow, bool(f_["contact"]),
+                                           float(roi[::4, ::4].mean()) / 255.0, t_now,
+                                           blocked=self.blocked, gray=res.get("gray"),
+                                           depth_max_mm=(f_["depth_max_mm"]
+                                                         if depth_mm is not None else None))
+                    if why:
+                        self._reset_from_b()
+                        if getattr(self, "slipnet", None) is not None:
+                            self.slipnet.reset()
+                        print(f"[AREF] {self.name_}: new reference: {why}")
+            if DETAIL["mode"] != "off":
+                r_, rms_ = rsf.texture_detail(self.sensor, res, res.get("depth"), DETAIL["mode"])
+                out.update(detail=r_, detail_rms=rms_, detail_mode=DETAIL["mode"])
+            out.update(roi=roi, flow=flow, depth=depth, depth_mm=depth_mm,
+                       E=E, dE=dE, flow_mag=fmax)
+            _t3 = time.perf_counter()
+            pr = self.prof
+            _k = "flow" if self.dworker is not None else "flow+depth"
+            pr[_k] = pr.get(_k, 0.0) + (_t1 - _t0)
+            pr["(cpu)"] = pr.get("(cpu)", 0.0) + (_c1 - _c0)   # CPU time of the same step
+            pr["slip"] = pr.get("slip", 0.0) + (_t2 - _t1)
+            pr["tactile+aref+detail"] = pr.get("tactile+aref+detail", 0.0) + (_t3 - _t2)
+            self.prof_n += 1
+        with self.lock:
+            self.latest = out
+
+    def _reset_from_b(self):
+        """a new reference decided in stage B: the tracker / refine belong to stage A -> done there"""
+        self.tact.reset()
+        if getattr(self, "_pipe_q", None) is not None:
+            self._req_sensor_reset = True
+        else:
+            self.sensor.reset(); self.refine.reset()
+
+    def _stage_b_loop(self):
+        import queue as _q
+        import traceback
+        t_err = 0.0
+        while self.running:
+            try:
+                item = self._pipe_q.get(timeout=0.5)
+            except _q.Empty:
+                continue
+            try:
+                self._stage_b(*item)
+            except Exception:                         # noqa: BLE001 - never stop the camera
+                if time.time() - t_err > 5.0:
+                    t_err = time.time()
+                    print(f"[ERROR] {self.name_}: stage B failed - camera keeps running")
+                    traceback.print_exc()
+
     def _run_loop(self):
         last_seq, n, t0, seq0 = None, 0, time.time(), 0
+        if getattr(self, "_pipe_q", None) is None and (getattr(self.cfg, "flow_workers", 0) > 1
+                                                      or "--pipeline" in sys.argv):
+            import queue as _q
+            self._pipe_q = _q.Queue(maxsize=1)
+            threading.Thread(target=self._stage_b_loop, daemon=True).start()
+            print(f"[INFO] {self.name_}: pipeline - features / slip / publish in a 2nd thread", flush=True)
+        elif not hasattr(self, "_pipe_q"):
+            self._pipe_q = None
         t_new = t_warn = time.monotonic()
         while self.running:
             self._apply_requests()
+            if getattr(self, "_req_sensor_reset", False):     # new reference decided in stage B
+                self._req_sensor_reset = False
+                self.sensor.reset(); self.refine.reset()
             ok, frame, seq = rsf.wait_frame(self.reader, last_seq)
             now_ = time.monotonic()
             if not ok or seq == last_seq:
@@ -276,73 +385,18 @@ class CamPipe(threading.Thread):
                         self.dworker.set_cfg(self.cfg)  # depth_min / depth_open follow
             _t1, _c1 = time.perf_counter(), time.thread_time()
 
-            out = dict(frame=frame, roi=None, flow=None, depth=None,
-                       E=float("nan"), dE=0.0, flow_mag=0.0)
-            if res is not None:
-                flow, roi = res["flow"], res["roi"]
-                if self.dworker is not None:
-                    depth = self._dw_depth if self.depth_on else None   # refined in the worker
-                else:
-                    depth = res.get("depth") if self.cfg.enable_depth else None
-                    if depth is not None and self.refine.on:
-                        depth = self.refine(depth, self.cfg.depth_min)
-                depth_mm = (self.dcal.to_mm(depth, self.cfg.depth_min)
-                            if (depth is not None and self.dcal is not None
-                                and self.dcal.gain is not None) else None)
-                if self._shape != flow.shape[:2]:
-                    self._grid = make_slip_grid(flow.shape[0], flow.shape[1],
-                                                self.slip_rows, self.slip_cols)
-                    self._shape = flow.shape[:2]
-                    self._prev_D = self._prev_E = self._t_prev = None
-                t_now = time.monotonic()
-                dt = (t_now - self._t_prev) if self._t_prev else 0.0
-                E, dE, vx, vy, mg, p90, D = slip_features(
-                    flow, self._grid, self.slog.edges, self._prev_D, self._prev_E, dt)
-                self._prev_D, self._prev_E, self._t_prev = D, E, t_now
-                _t2 = time.perf_counter()
-                fmax = float(cv2.magnitude(flow[..., 0], flow[..., 1]).max())
-                if self.slog.recording:
-                    cf = (float((depth > self.cfg.depth_min).mean())
-                          if depth is not None else float("nan"))
-                    with self.slog_lock:
-                        self.slog.write(t_now, self.name_, E, dE, vx, vy, mg, p90,
-                                        fmax, cf, dt)
-                if self.tact is not None:
-                    f_, ev_ = self.tact.update(flow, depth_mm if depth_mm is not None else depth,
-                                               E, dE, self.proc_fps, t_now)
-                    sn_ = getattr(self, "slipnet", None)
-                    if sn_ is not None:                # SlipNet on the same flow (training frame rate)
-                        sn_.push(flow, t_now)
-                        f_["slipnet"] = None if sn_.P is None else [float(v) for v in sn_.P]
-                    for e_ in ev_:
-                        print(f"[TACTILE] {self.name_}: {e_}")
-                    if self.ros is not None:
-                        self.ros.publish(self.name_, f_, ev_, depth_mm, self._shape_grid(res, t_now))
-                    self._aref_n = getattr(self, "_aref_n", 0) + 1
-                    if self.aref is not None and (self._aref_n % 2 == 0 or f_["contact"]):
-                        why = self.aref.update(flow, bool(f_["contact"]),
-                                               float(roi[::4, ::4].mean()) / 255.0, t_now,
-                                               blocked=self.blocked, gray=res.get("gray"),
-                                               depth_max_mm=(f_["depth_max_mm"]
-                                                             if depth_mm is not None else None))
-                        if why:
-                            self.sensor.reset(); self.refine.reset(); self.tact.reset()
-                            if getattr(self, "slipnet", None) is not None:
-                                self.slipnet.reset()
-                            print(f"[AREF] {self.name_}: new reference: {why}")
-                if DETAIL["mode"] != "off":
-                    r_, rms_ = rsf.texture_detail(self.sensor, res, res.get("depth"), DETAIL["mode"])
-                    out.update(detail=r_, detail_rms=rms_, detail_mode=DETAIL["mode"])
-                out.update(roi=roi, flow=flow, depth=depth, depth_mm=depth_mm,
-                           E=E, dE=dE, flow_mag=fmax)
-                _t3 = time.perf_counter()
-                pr = self.prof
-                _k = "flow" if self.dworker is not None else "flow+depth"
-                pr[_k] = pr.get(_k, 0.0) + (_t1 - _t0)
-                pr["(cpu)"] = pr.get("(cpu)", 0.0) + (_c1 - _c0)   # CPU time of the same step
-                pr["slip"] = pr.get("slip", 0.0) + (_t2 - _t1)
-                pr["tactile+aref+detail"] = pr.get("tactile+aref+detail", 0.0) + (_t3 - _t2)
-                self.prof_n += 1
+            if self._pipe_q is not None:            # PIPELINE: stage B in its own thread (newest frame)
+                import queue as _q
+                try:
+                    self._pipe_q.put_nowait((frame, res, _t0, _c0, _t1, _c1))
+                except _q.Full:
+                    try:
+                        self._pipe_q.get_nowait()
+                    except _q.Empty:
+                        pass
+                    self._pipe_q.put_nowait((frame, res, _t0, _c0, _t1, _c1))
+            else:
+                self._stage_b(frame, res, _t0, _c0, _t1, _c1)
 
             n += 1
             now = time.time()
@@ -350,8 +404,6 @@ class CamPipe(threading.Thread):
                 self.proc_fps = n / (now - t0)
                 self.cam_fps = (seq - seq0) / (now - t0) if seq0 else 0.0
                 n, t0, seq0 = 0, now, seq
-            with self.lock:
-                self.latest = out
 
     def snapshot(self):
         with self.lock:

@@ -647,7 +647,9 @@ def main():
             gs_dev = opt(own, "gs-dev", None)
             if opt(own, "gs-remote", None):                    # GelSight on another computer (gs_stream_sender.py)
                 gs_dev = "tcp:" + opt(own, "gs-remote", None)
-            gs_src = GM.GelSightProcess(hz=opt(own, "gs-hz", 15.0, float), dev=gs_dev, cores=opt(own, "gs-cores", None),
+            heavy = "--contour" in extra                       # ChromaSense --contour needs the CPU: GelSight lighter
+            gs_src = GM.GelSightProcess(hz=opt(own, "gs-hz", 8.0 if heavy else 15.0, float), dev=gs_dev,
+                                        cores=opt(own, "gs-cores", str((os.cpu_count() or 2) - 1) if heavy else None),
                                         model=os.path.expanduser(opt(own, "gs-model", "") or "") or None,
                                         sign=cfg["gs"]["sign"], rel=cfg["gs"]["rel"])
             gs_src.set("cmin", cfg["gs"]["cmin"])
