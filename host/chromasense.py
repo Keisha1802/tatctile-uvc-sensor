@@ -62,7 +62,6 @@ class SensorConfig:
     tracking_mode: str = "single"   # "single" | "adaptive"
     flow_scale: int = 1
     flow_workers: int = 0           # >1: DIS flow of successive frames in N parallel processes (single mode)
-    flow_noise_k: float = 2.5       # depth only: flow changes below k x that pixel's own resting noise -> 0 (0=off)
     dis_preset: str = "ultrafast"
     dis_finest_scale: int = 1
     dis_grad_iters: int = 16
@@ -786,10 +785,9 @@ class TactileSensor:
         if fm is not None:
             flow = flow * fm[..., None]
 
-        flow_d = self._noise_cut(flow, flow_raw)          # the flow for the DEPTH (per-pixel noise cut)
         depth = None
         if self.cfg.enable_depth:
-            depth = self.depth.compute(flow_d)
+            depth = self.depth.compute(flow)
             if self.mask is not None:
                 depth = depth * self.mask
             if fm is not None:
@@ -800,42 +798,8 @@ class TactileSensor:
                 kk = cv2.getStructuringElement(
                     cv2.MORPH_ELLIPSE, (self.cfg.depth_open, self.cfg.depth_open))
                 depth = cv2.morphologyEx(depth, cv2.MORPH_OPEN, kk)
-        return {"roi": roi, "gray": gray, "flow": flow, "flow_raw": flow_raw, "flow_depth": flow_d,
+        return {"roi": roi, "gray": gray, "flow": flow, "flow_raw": flow_raw,
                 "depth": depth, "stack": self.tracker.stack_size}
-
-    def _noise_cut(self, flow, flow_raw):
-        """per-pixel noise cut for the depth (like the GelSight slope cut). Decided on a SMOOTHED flow (blur 2 px):
-        random pixel noise averages out there, a real (coherent) deformation does not - so even a light press
-        stays. Each pixel's resting noise (of the smoothed flow) is learned while nothing touches the gel; a
-        smoothed flow below k x that noise -> that pixel's flow is dropped (non-negative garrote, little bias).
-        Slip / shear / SlipNet keep the plain flow."""
-        k = float(getattr(self.cfg, "flow_noise_k", 0.0) or 0.0)
-        if k <= 0:
-            return flow
-        sm = cv2.GaussianBlur(flow_raw, (0, 0), 2.0)
-        s2 = sm[..., 0] ** 2 + sm[..., 1] ** 2
-        var = getattr(self, "_fvar", None)
-        if var is None or var.shape != s2.shape:
-            self._fvar, self._fn = np.zeros_like(s2), 0
-            var = self._fvar
-        # at rest = no COHERENT motion anywhere (a touch moves a whole patch the same way; noise does not)
-        sc = cv2.GaussianBlur(flow_raw[::2, ::2], (0, 0), 3.0)
-        if float(np.sqrt(sc[..., 0] ** 2 + sc[..., 1] ** 2).max()) < 0.35:
-            if self._fn >= 5:                           # learned: one pixel cannot inflate its noise (clip 3 sigma)
-                s2 = np.minimum(s2, 9.0 * var + 1e-6)
-            a = 0.05 if self._fn > 20 else 1.0 / (self._fn + 1)
-            var *= (1 - a)
-            var += a * s2
-            self._fn += 1
-            self._fsig = None
-            s2 = sm[..., 0] ** 2 + sm[..., 1] ** 2
-        if self._fn < 5:                                # first frames after start: not learned yet
-            return flow
-        if getattr(self, "_fsig", None) is None:
-            self._fsig = cv2.GaussianBlur(np.sqrt(var).astype(np.float32), (0, 0), 4.0) + 1e-4
-        t2 = (k * self._fsig) ** 2
-        g = np.where(s2 > t2, 1.0 - t2 / np.maximum(s2, 1e-12), 0.0).astype(np.float32)
-        return flow * g[..., None]
 
 
 # ====================== VISUALISASI ======================

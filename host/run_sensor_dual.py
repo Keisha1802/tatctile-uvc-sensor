@@ -378,7 +378,7 @@ class CamPipe(threading.Thread):
                     wm, fm = self.sensor.mask, self.sensor.undist.fold_mask
                     if fm is not None:
                         wm = fm.astype(np.float32) if wm is None else wm * fm
-                    self.dworker.submit(seq, res.get("flow_depth", res["flow"]),
+                    self.dworker.submit(seq, res["flow"],
                                         None if wm is None else wm.astype(np.float16))
                     self._dw_tick += 1
                     if self._dw_tick % 15 == 0:
