@@ -94,6 +94,7 @@ class Chan:
             if not f.get("contact"):
                 g = np.zeros_like(g)
         S["f"], S["g"] = f, g
+        S["g_view"] = SG.view_depth(g, S["gw"])               # sharper picture (deconvolution), numbers keep g
         if not c.get("force_cal", True):
             kept = self.an.fc, self.an.fp
             self.an.fc, self.an.fp = None, None
@@ -150,7 +151,7 @@ class Chan:
         w3 = e.shape[1] // 3
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if self.key == "cs":                           # ChromaSense depth tile from the cleaned grid
-            t[2] = SG.depth_tile(self.S.get("g"), t[2].shape)
+            t[2] = SG.depth_tile(self.S.get("g_view", self.S.get("g")), t[2].shape)
         return t
 
     def status(self, now):
@@ -247,7 +248,7 @@ def draw_half(img, ch, x0, y0, w, h, zref):
     si = S.get("surf_img")
     sw_, sh_ = w - 40, s_h - 32
     if si is None or si.shape[:2] != (sh_, sw_):
-        si = surf(S.get("g"), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
+        si = surf(S.get("g_view", S.get("g")), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
         flush(si)
         S["surf_img"] = si
     img[y + 26:y + 26 + sh_, x0 + 20:x0 + 20 + sw_] = si
@@ -349,7 +350,7 @@ def gs_surface(img, ch, x, y, w, h, zref, right="drag = orbit   wheel = zoom"):
     si = S.get("surf_img")
     sw_, sh_ = w - 12, h - 32
     if si is None or si.shape[:2] != (sh_, sw_):
-        si = surf(S.get("g"), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
+        si = surf(S.get("g_view", S.get("g")), sw_, sh_, S["view"], S["gw"], S["gh"], zref)
         flush(si)
         S["surf_img"] = si
     img[y + 26:y + 26 + sh_, x + 6:x + 6 + sw_] = si

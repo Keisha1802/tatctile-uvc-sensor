@@ -245,7 +245,6 @@ def clean_depth(g, keep=0.15, border_frac=0.6):
                 v = np.column_stack([np.ones(len(hy)), hx, hy, hx * hx, hy * hy, hx * hy]) @ coef
                 g[hy, hx] = np.clip(v, 0, 1.3 * g[ys, xs].max()).astype(np.float32)
     g = cv2.bilateralFilter(g, 5, 0.04, 1.5)               # edge-preserving: flat faces stay flat, edges sharp
-    g = cv2.GaussianBlur(g, (0, 0), 0.5)
     m = (g > 1e-4).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     if n <= 2:
@@ -260,6 +259,21 @@ def clean_depth(g, keep=0.15, border_frac=0.6):
         ok[i] = a >= keep * big and not (on_border and a < border_frac * big)
     ok[np.argmax(np.r_[0, areas])] = True                 # the biggest blob always stays
     return np.where(ok[lab], g, 0.0).astype(np.float32)
+
+
+def view_depth(g, gw=25.0, mm=None, iters=8):
+    """the depth for the PICTURES (DEPTH tile, 3-D view): the elastic layer above the pattern blurs a dent by
+    ~0.6 mm before the camera sees it; Richardson-Lucy deconvolution (depth_deconv.py, the same as the
+    sensor program's own DEPTH picture) undoes that -> sharp contours. The numbers keep the plain depth."""
+    if mm is None:                                         # same flag as the sensor program: --deconv=MM (0 = off)
+        mm = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--deconv=")), 0.6)
+    if g is None or mm <= 0 or "--no-deconv" in sys.argv or not np.any(g > 1e-3):
+        return g
+    try:
+        import depth_deconv
+        return depth_deconv.deconv_depth(g, mm, iters, gel_w_mm=gw)
+    except Exception:                                      # noqa: BLE001
+        return g
 
 
 def depth_tile(g, shape, vmin=0.2):
@@ -781,7 +795,7 @@ def draw_simple(img, S, A, W, H, HB):
     panel(img, 10, s_y, LW - 10, s_h, "3-D CONTACT SURFACE", "drag = orbit   wheel = zoom")
     si = S.get("surf_img")
     if si is None or si.shape[:2] != (s_h - 34, LW - 22):
-        si = surface3d(S.get("g"), LW - 22, s_h - 34, S["view"], S["gw"], S["gh"])
+        si = surface3d(S.get("g_view", S.get("g")), LW - 22, s_h - 34, S["view"], S["gw"], S["gh"])
         flush(si)
         S["surf_img"] = si
     img[s_y + 28:s_y + 28 + si.shape[0], 16:16 + si.shape[1]] = si
@@ -963,7 +977,7 @@ def draw(S, W, H):
         panel(img, 10, s_y, LW - 10, s_h, "3-D CONTACT SURFACE", None)
         si = S.get("surf_img")
         if si is None or si.shape[:2] != (s_h - 34, LW - 22):
-            si = surface3d(S.get("g"), LW - 22, s_h - 34, S["view"], S["gw"], S["gh"])
+            si = surface3d(S.get("g_view", S.get("g")), LW - 22, s_h - 34, S["view"], S["gw"], S["gh"])
             flush(si)
             S["surf_img"] = si
         img[s_y + 28:s_y + 28 + si.shape[0], 16:16 + si.shape[1]] = si
@@ -1383,13 +1397,14 @@ def main():
         w3 = e.shape[1] // 3
         t = [e[:, k * w3:(k + 1) * w3] for k in range(3)]
         if "--raw-depth" not in sys.argv:              # depth tile from the cleaned grid
-            t[2] = depth_tile(S.get("g"), t[2].shape)
+            t[2] = depth_tile(S.get("g_view", S.get("g")), t[2].shape)
         return t
 
     if shot:                                     # a preview without a screen (demo frames)
         for k in range(int(opt(own, "shot-frames", "75"))):
             src.step(src.t0 + k / 25.0 + float(opt(own, "shot-t", "0")))
             S["f"], S["g"] = src.f, src.g
+            S["g_view"] = view_depth(src.g, S["gw"])
             S["A"] = an(src.f, src.g, now=k / 25.0)
             now = time.monotonic()
             for key_, v_ in (("depth", S["A"]["depth"]), ("load", S["A"]["area_mm2"]), ("shear", S["A"]["shear"]),
@@ -1480,6 +1495,7 @@ def main():
                     if not S["f"].get("contact"):
                         g_ = np.zeros_like(g_)
                 S["g"] = g_
+                S["g_view"] = view_depth(g_, S["gw"])
                 A = an(S["f"], S["g"])
                 # smooth the shown numbers a little (the classification inside an() uses the raw values)
                 pa = S.get("_A_ema") or {}
