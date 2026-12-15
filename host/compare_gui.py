@@ -46,7 +46,7 @@ COL_CS, COL_GS = GOLD, BLUE                               # sensor colours (line
 
 DEFAULTS = {
     "cs": {"noise_floor": 0.025, "scale": 1.0, "force_cal": True},
-    "gs": {"noise_floor": 0.03, "scale": 1.0, "sign": 0, "cmin": 0.10, "rel": 0.30, "edge": 0},
+    "gs": {"noise_floor": 0.03, "scale": 1.0, "sign": 0, "cmin": 0.10, "rel": 0.30, "edge": 0, "gk": 2.5},
     "view": {"same_z": True, "link": True, "ex": 1.0},
 }
 
@@ -517,7 +517,8 @@ SETTINGS = [  # (section, cfg key, field, label, kind, step, lo, hi)
     ("GelSight Mini", "gs", "sign", "depth sign (auto / normal / flipped)", "sign", None, None, None),
     ("GelSight Mini", "gs", "cmin", "contact threshold (mm)", "num", 0.01, 0.01, 0.5),
     ("GelSight Mini", "gs", "rel", "contact area cut (× peak)", "num", 0.05, 0.05, 0.9),
-    ("GelSight Mini", "gs", "edge", "edge mask (px, noisy corners)", "num", 2, 0, 60),
+    ("GelSight Mini", "gs", "gk", "slope noise cut (× pixel noise)", "num", 0.5, 0.0, 6.0),
+    ("GelSight Mini", "gs", "edge", "edge mask (px, 0 = off)", "num", 2, 0, 60),
     ("View", "view", "same_z", "split: same 3-D height scale", "bool", None, None, None),
     ("View", "view", "link", "split: orbit both views together", "bool", None, None, None),
     ("View", "view", "ex", "3-D height exaggeration", "num", 0.1, 0.3, 3.0),
@@ -650,6 +651,7 @@ def main():
                                         sign=cfg["gs"]["sign"], rel=cfg["gs"]["rel"])
             gs_src.set("cmin", cfg["gs"]["cmin"])
             gs_src.set("edge", cfg["gs"]["edge"])
+            gs_src.set("gk", cfg["gs"].get("gk", 2.5))
         ggw, ggh = gs_src.gw, gs_src.gh
         chans.append(Chan("gs", "GelSight Mini", COL_GS, gs_src, None,
                           ggw, ggh, views["gs"], "demo" if demo else str(gs_src.dev)))
@@ -700,7 +702,7 @@ def main():
         # push to the sources / views
         for ch in chans:
             if ch.key == "gs":
-                for a in ("sign", "rel", "cmin", "edge"):
+                for a in ("sign", "rel", "cmin", "edge", "gk"):
                     if hasattr(ch.src, "set"):
                         ch.src.set(a, cfg["gs"][a])
                     else:

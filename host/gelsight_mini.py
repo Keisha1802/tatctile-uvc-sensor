@@ -464,7 +464,8 @@ class GelSightLive:
             pass
 
     # ---- depth from one 320 x 240 frame (mm, + = pressed in)
-    def _depth(self, img):
+    def _grads(self, img):
+        """surface slopes (gx, gy) from the network, markers filled from around them"""
         nx, ny = self.net.normals(img)
         nz = np.sqrt(np.clip(1 - nx ** 2 - ny ** 2, 1e-6, None))
         gx, gy = (-nx / nz).astype(np.float32), (-ny / nz).astype(np.float32)
@@ -477,7 +478,12 @@ class GelSightLive:
             gx[hole] = (cv2.GaussianBlur(gx * ok, (0, 0), 3.0) / den)[hole]
             gy[hole] = (cv2.GaussianBlur(gy * ok, (0, 0), 3.0) / den)[hole]
         vm = self._valid()
-        gx[~vm], gy[~vm] = 0.0, 0.0                    # dark, vignetted border: no slope (no corner noise)
+        if not vm.all():
+            gx[~vm], gy[~vm] = 0.0, 0.0                # optional edge mask (Settings; 0 = off)
+        return gx, gy
+
+    def _depth(self, img):
+        gx, gy = self._grads(img)
         return poisson_dct(gx, gy)
 
     @staticmethod
@@ -539,19 +545,41 @@ class GelSightLive:
             tq = [t for t in tq if now - t < 1.0] + [now]
             t_p = time.monotonic()
             img = fr if fr.shape[:2] == (H_IMG, W_IMG) else crop_mini(fr)   # the sender may crop already
-            dm = self._depth(img) if self.net is not None else np.zeros((H_IMG, W_IMG))
+            if self.net is not None:
+                gx, gy = self._grads(img)
+            else:
+                gx = gy = np.zeros((H_IMG, W_IMG), np.float32)
             if self.zero_req:
                 self.zero_req, n_zero, z_acc, ref_img = False, 0, None, None
                 self.status = "zeroing - do not touch"
-            if n_zero < 20:                                                  # baseline (no contact)
-                z_acc = dm.copy() if z_acc is None else z_acc + dm
+            if n_zero < 20:                    # baseline (no contact): mean AND noise of every pixel's slope
+                if z_acc is None:
+                    z_acc = [np.zeros_like(gx, np.float64) for _ in range(4)]
+                z_acc[0] += gx
+                z_acc[1] += gy
+                z_acc[2] += gx.astype(np.float64) ** 2
+                z_acc[3] += gy.astype(np.float64) ** 2
                 n_zero += 1
                 ref_img = img.copy()
                 if n_zero == 20:
+                    m_x, m_y = z_acc[0] / 20, z_acc[1] / 20
+                    s_x = np.sqrt(np.clip(z_acc[2] / 20 - m_x ** 2, 0, None))
+                    s_y = np.sqrt(np.clip(z_acc[3] / 20 - m_y ** 2, 0, None))
+                    # noise per pixel (smoothed a little): the dark corners are noisier -> cut more there,
+                    # without masking anything out
+                    s_ = cv2.GaussianBlur(np.maximum(s_x, s_y).astype(np.float32), (0, 0), 4.0)
+                    self._g0 = (m_x.astype(np.float32), m_y.astype(np.float32), s_ + 1e-3)
                     self._zero_done = True
                     self.status = "ready" if self.net else "no depth model"
                 continue
-            d = (dm - z_acc / n_zero) * MMPP
+            m_x, m_y, s_ = self._g0
+            k = float(getattr(self, "gk", 2.5))
+            dgx, dgy = gx - m_x, gy - m_y
+            if k > 0:                          # slope changes smaller than k x the pixel's own noise = noise.
+                t2 = (k * s_) ** 2                 # non-negative garrote: zero below k*noise, almost no bias on
+                dgx = np.where(dgx * dgx > t2, dgx - t2 / np.where(dgx == 0, 1, dgx), 0).astype(np.float32)
+                dgy = np.where(dgy * dgy > t2, dgy - t2 / np.where(dgy == 0, 1, dgy), 0).astype(np.float32)
+            d = poisson_dct(dgx, dgy) * MMPP
             sg = float(self.sign)
             if sg == 0:                                                      # auto: the press is the bigger side
                 sg = 1.0 if d.max() >= -d.min() else -1.0
