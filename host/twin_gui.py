@@ -179,7 +179,7 @@ def main():
     if mode == "flow":                                   # twin from the raw dot flow (normal + shear force)
         cal = SG.opt(own, "cal", None)
         cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.CAL)
-        twin = FT.FlowWorker(gw, gh, dx=SG.opt(own, "dx", 0.5, float), gain=SG.opt(own, "gain", 1.0, float), cal=cal)
+        twin = FT.FlowWorker(gw, gh, dx=SG.opt(own, "dx", 0.8, float), gain=SG.opt(own, "gain", 1.0, float), cal=cal)
     else:                                                # twin from the sensor's depth map
         twin = RT.TwinWorker(gw, gh, dx=SG.opt(own, "dx", 0.4, float), gain=SG.opt(own, "gain", RT.DEPTH_GAIN, float))
     S = dict(gw=gw, gh=gh, f={}, g=None, twin=twin, rec=None, floor=SG.opt(own, "floor", 0.015, float), hist=collections.deque(maxlen=2000),

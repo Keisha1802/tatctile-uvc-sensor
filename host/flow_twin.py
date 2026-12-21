@@ -115,9 +115,9 @@ class FlowTwin:
 class FlowWorker:
     """runs FlowTwin in its own thread on the newest flow grid. submit((fx_px, fy_px, W_px)) ->
     .result = dict(Fz, Fx, Fy, p, alpha, support, t) or None."""
-    def __init__(self, gel_w, gel_h, dx=0.5, gain=1.0, min_px=0.05, cal=CAL, outer=2):
+    def __init__(self, gel_w, gel_h, dx=0.8, gain=1.0, min_px=0.05, cal=CAL, outer=1, iters=25):
         import threading
-        self.args, self.gain, self.min_px, self.cal, self.outer = (gel_w, gel_h, dx), gain, min_px, cal, outer
+        self.args, self.gain, self.min_px, self.cal, self.outer, self.iters = (gel_w, gel_h, dx), gain, min_px, cal, outer, iters
         self.result, self.rate, self.ready, self.err = None, 0.0, False, None
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
@@ -147,7 +147,7 @@ class FlowWorker:
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())
                 continue
             mm = self.args[0] / float(W) * self.gain                # px of the working grid -> mm
-            r = T.solve(fx * mm, fy * mm, outer=self.outer)
+            r = T.solve(fx * mm, fy * mm, outer=self.outer, iters=self.iters)   # ~40 ms (8x faster than 0.5 mm / 80 it)
             r["Fz_raw"] = r["Fz"]
             if self.cal and r["Fz"] > 0:                       # weight calibration (power law)
                 k = self.cal[0] * r["Fz"] ** self.cal[1] / r["Fz"]

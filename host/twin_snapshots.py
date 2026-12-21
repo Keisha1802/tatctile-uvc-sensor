@@ -20,7 +20,7 @@ gw, gh = (float(v) for v in opts.get("gel", "25x32").lower().split("x"))
 gain = float(opts.get("gain", RT.DEPTH_GAIN))
 wts = [float(v) for v in opts["weights"].split(",")] if "weights" in opts else None
 flowmode = all(f.endswith(".npz") for f in files)        # twin_*_flow.npz -> twin from the raw dot flow
-T = FT.FlowTwin(gw, gh, dx=float(opts.get("dx", 0.4))) if flowmode else RT.ReverseTwin(gw, gh, dx=float(opts.get("dx", 0.25)))
+T = FT.FlowTwin(gw, gh, dx=float(opts.get("dx", 0.8))) if flowmode else RT.ReverseTwin(gw, gh, dx=float(opts.get("dx", 0.25)))
 if flowmode and "gain" not in opts:
     gain = 1.0
 rows = []
@@ -30,7 +30,7 @@ for i, f in enumerate(files):
         z = np.load(f); mm = gw / float(z["w"]) * gain
         fx, fy = z["fx"] * mm, z["fy"] * mm
         g = np.hypot(fx, fy)                                  # "peak" column = max dot displacement (mm)
-        r = T.solve(fx, fy, outer=2) if g.max() > 0.005 else dict(Fz=0.0, p=None)
+        r = T.solve(fx, fy, outer=1, iters=25) if g.max() > 0.005 else dict(Fz=0.0, p=None)
         p = r.get("p")
         r["area_mm2"] = float((p > 0.05 * p.max()).sum() * T.dx ** 2) if p is not None and p.max() > 0 else 0.0
         r["centre"] = (r.get("Fx", 0.0), r.get("Fy", 0.0))   # (shown as Fx, Fy for the flow twin)
