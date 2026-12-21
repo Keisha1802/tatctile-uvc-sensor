@@ -123,12 +123,14 @@ class FlowWorker:
         # steadiness: EMA on the incoming flow (weight of the new frame), a median of the last 3 forces
         # (kills single-frame spikes) and an EMA on the shown forces; ~0.2 s lag at 15 Hz
         self.smooth_in, self.smooth_out = smooth_in, smooth_out
-        self._fprev, self._hist, self._out = None, [], None
+        self._fprev, self._hist, self._out, self._contact = None, [], None, None
+        self.idle_px = 0.6        # without the sensor's contact flag, a press must move some dots > 0.6 px
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
 
-    def submit(self, f):
-        self._f = f; self._ev.set()
+    def submit(self, f, contact=None):
+        """f = (fx_px, fy_px, W_px); contact = the sensor's own contact flag (None = unknown)"""
+        self._f, self._contact = f, contact; self._ev.set()
 
     def close(self):
         self._stop = True; self._ev.set()
@@ -147,11 +149,16 @@ class FlowWorker:
             if f is None:
                 continue
             fx, fy, W = f
+            # drift / creep removal: the whole-gel shift seen on a ring near the window edge (no contact there)
+            R, C = fx.shape; ring = np.zeros((R, C), bool); ring[2:6, 2:-2] = ring[-6:-2, 2:-2] = True
+            ring[2:-2, 2:6] = ring[2:-2, -6:-2] = True
+            fx = fx - float(np.median(fx[ring])); fy = fy - float(np.median(fy[ring]))
             if self._fprev is not None and self._fprev[0].shape == fx.shape:
                 a_ = self.smooth_in
                 fx = a_ * fx + (1 - a_) * self._fprev[0]; fy = a_ * fy + (1 - a_) * self._fprev[1]
             self._fprev = (fx, fy)
-            if float(np.hypot(fx, fy).max()) < self.min_px:        # nothing above the camera noise
+            mx = float(np.hypot(fx, fy).max())
+            if mx < self.min_px or (self._contact is False and mx < self.idle_px):   # noise / release leftovers
                 self._hist, self._out = [], None
                 self.result = dict(Fz=0.0, Fx=0.0, Fy=0.0, p=None, alpha=np.zeros(2), support=None,
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())

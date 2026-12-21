@@ -49,7 +49,7 @@ class FlowLive(SG.Live):
             if m.get("flow"):
                 self.flow = FlowLive.last_flow = decode_flow(m["flow"])
                 if TWIN is not None and self.flow is not None:
-                    TWIN.submit(self.flow)
+                    TWIN.submit(self.flow, bool(m.get("contact")))
             for e in m.get("events") or []:
                 self.events.append(e)
             self.n_feat = getattr(self, "n_feat", 0) + 1
@@ -102,6 +102,8 @@ def twin_panel(img, S, x1, y0):
     by = y0 + 30
     bx3, bxp = x0 + 12, x0 + 12 + w3 + 10
     p = r.get("p") if fresh else None
+    if fresh and r["Fz"] < 0.2:                            # below ~20 g: treat as no contact (noise / leftovers)
+        p = None
     if p is not None and float(p.max()) > 0:
         uz = r.get("uz")
         g = _smooth_up(uz if uz is not None else p, 64, int(64 * S["gh"] / S["gw"]), 1.2)
@@ -128,9 +130,11 @@ def twin_panel(img, S, x1, y0):
     SG.text(img, "pressure", (bxp + 4, by + ih + 14), 10, SG.FAINT)
     tx = bxp + iw + 14
     SG.text(img, "normal force", (tx, by + 16), 11, SG.DIM)
-    SG.text(img, f"{r['Fz']:.2f} N" if fresh else "-", (tx, by + 48), 26, SG.TXT, "b")
+    SG.text(img, f"{r['Fz']:.2f} N" if fresh and p is not None else "0.00 N" if fresh else "-", (tx, by + 48), 26,
+            SG.TXT, "b")
     SG.text(img, "shear x, y", (tx, by + 84), 11, SG.DIM)
-    SG.text(img, f"{r['Fx']:+.1f}, {r['Fy']:+.1f} N" if fresh else "-", (tx, by + 106), 14, SG.TXT, "m")
+    SG.text(img, f"{r['Fx']:+.1f}, {r['Fy']:+.1f} N" if fresh and p is not None else "-", (tx, by + 106), 14, SG.TXT,
+            "m")
     SG.text(img, sub, (tx, by + 140), 11, SG.DIM)
     SG.text(img, f"{TWIN.rate:.0f} Hz" if TWIN is not None and TWIN.rate else "", (tx, by + 160), 11, SG.FAINT)
 
