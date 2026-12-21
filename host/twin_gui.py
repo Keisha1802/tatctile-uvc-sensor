@@ -79,37 +79,60 @@ class TwinAnalysis(SG.Analysis):
         return A
 
 
+def _smooth_up(a, w, h, sigma=2.5):
+    a = cv2.resize(np.asarray(a, np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+    return cv2.GaussianBlur(np.clip(a, 0, None), (0, 0), sigma)
+
+
+TWIN_VIEW = dict(yaw=-28.0, pitch=50.0, zoom=0.9, ex=1.8, mesh=False)
+
+
 def twin_panel(img, S, x1, y0):
-    """TWIN panel (top-right of the 3-D view): smooth pressure map + normal / shear force"""
+    """GEL TWIN panel (top-right of the 3-D view): the twin's own gel surface in 3-D (coloured like sensor_gui's
+    3-D view), its contact pressure map and the normal / shear force"""
     r = None if TWIN is None else TWIN.result
     fresh = r is not None and time.monotonic() - r["t"] < 1.0
-    ih = 170; iw = int(ih * S["gw"] / S["gh"]); pw = iw + 150
+    h3, w3 = 190, 230                                      # 3-D twin surface
+    ih = h3; iw = int(ih * S["gw"] / S["gh"])              # pressure map
+    pw = 12 + w3 + 10 + iw + 14 + 124
     x0 = x1 - pw
-    SG.rrect(img, (x0, y0), (x1, y0 + ih + 36), SG.PANEL, 8)
-    SG.rrect(img, (x0, y0), (x1, y0 + ih + 36), SG.BORDER, 8, fill=False)
-    SG.text(img, "GEL TWIN", (x0 + 12, y0 + 20), 11, SG.DIM, "b")
-    bx, by = x0 + 12, y0 + 28
+    SG.rrect(img, (x0, y0), (x1, y0 + ih + 52), SG.PANEL, 8)
+    SG.rrect(img, (x0, y0), (x1, y0 + ih + 52), SG.BORDER, 8, fill=False)
+    SG.text(img, "GEL TWIN  ·  model from the dot flow", (x0 + 12, y0 + 20), 11, SG.DIM, "b")
+    by = y0 + 30
+    bx3, bxp = x0 + 12, x0 + 12 + w3 + 10
     p = r.get("p") if fresh else None
     if p is not None and float(p.max()) > 0:
-        pk = float(p.max())
-        pm = cv2.resize(p.astype(np.float32), (iw, ih), interpolation=cv2.INTER_CUBIC)
-        pm = cv2.GaussianBlur(np.clip(pm, 0, None), (0, 0), 3)
+        uz = r.get("uz")
+        g = _smooth_up(uz if uz is not None else p, 64, int(64 * S["gh"] / S["gw"]), 1.2)
+        k = S.get("_twin_surf_key")
+        if k is None or k[0] is not r:                     # redraw the 3-D only when the twin result is new
+            si = SG.surface3d(g, w3, h3, TWIN_VIEW, S["gw"], S["gh"])
+            S["_twin_surf_key"] = (r, si)
+        img[by:by + h3, bx3:bx3 + w3] = S["_twin_surf_key"][1]
+        pm = _smooth_up(p, iw, ih, 3.0)
         im = cv2.applyColorMap(np.clip(255 * pm / max(float(pm.max()), 1e-9), 0, 255).astype(np.uint8),
                                cv2.COLORMAP_JET)
-        im[pm < 0.04 * pm.max()] = (128, 0, 0)                 # JET background, like the DEPTH tile
-        img[by:by + ih, bx:bx + iw] = im
-        sub = f"peak {1000 * pk:.0f} kPa"
+        bg = pm < 0.04 * pm.max()
+        im[bg] = (128, 0, 0)
+        cs, _ = cv2.findContours((~bg).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(im, cs, -1, (255, 255, 255), 1, cv2.LINE_AA)
+        img[by:by + ih, bxp:bxp + iw] = im
+        sub = f"peak {1000 * float(p.max()):.0f} kPa"
     else:
-        cv2.rectangle(img, (bx, by), (bx + iw, by + ih), (128, 0, 0), -1)
+        cv2.rectangle(img, (bx3, by), (bx3 + w3, by + h3), SG.PANEL2, -1)
+        cv2.rectangle(img, (bxp, by), (bxp + iw, by + ih), (128, 0, 0), -1)
         sub = (TWIN.err if TWIN is not None and TWIN.err else
                "starting ..." if TWIN is not None and not TWIN.ready else "no contact")
-    tx = bx + iw + 14
-    SG.text(img, "normal", (tx, by + 16), 11, SG.DIM)
-    SG.text(img, f"{r['Fz']:.2f} N" if fresh else "-", (tx, by + 44), 22, SG.TXT, "b")
-    SG.text(img, "shear x, y", (tx, by + 76), 11, SG.DIM)
-    SG.text(img, f"{r['Fx']:+.1f}, {r['Fy']:+.1f} N" if fresh else "-", (tx, by + 98), 14, SG.TXT, "m")
-    SG.text(img, sub, (tx, by + 130), 11, SG.DIM)
-    SG.text(img, f"{TWIN.rate:.0f} Hz" if TWIN is not None else "", (tx, by + 150), 11, SG.FAINT)
+    SG.text(img, "3-D", (bx3 + 6, by + 16), 10, SG.FAINT)
+    SG.text(img, "pressure", (bxp + 4, by + ih + 14), 10, SG.FAINT)
+    tx = bxp + iw + 14
+    SG.text(img, "normal force", (tx, by + 16), 11, SG.DIM)
+    SG.text(img, f"{r['Fz']:.2f} N" if fresh else "-", (tx, by + 48), 26, SG.TXT, "b")
+    SG.text(img, "shear x, y", (tx, by + 84), 11, SG.DIM)
+    SG.text(img, f"{r['Fx']:+.1f}, {r['Fy']:+.1f} N" if fresh else "-", (tx, by + 106), 14, SG.TXT, "m")
+    SG.text(img, sub, (tx, by + 140), 11, SG.DIM)
+    SG.text(img, f"{TWIN.rate:.0f} Hz" if TWIN is not None and TWIN.rate else "", (tx, by + 160), 11, SG.FAINT)
 
 
 def main():

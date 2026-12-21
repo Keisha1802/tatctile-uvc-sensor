@@ -159,6 +159,7 @@ class FlowWorker:
             mm = self.args[0] / float(W) * self.gain                # px of the working grid -> mm
             r = T.solve(fx * mm, fy * mm, outer=self.outer, iters=self.iters)   # ~40 ms (8x faster than 0.5 mm / 80 it)
             r["Fz_raw"] = r["Fz"]
+            r["uz"] = T.forward(r["p"])[2]                    # the twin's own gel surface (for the 3-D view)
             if self.cal and r["Fz"] > 0:                       # weight calibration (power law)
                 k = self.cal[0] * r["Fz"] ** self.cal[1] / r["Fz"]
                 r["Fz"], r["Fx"], r["Fy"] = r["Fz"] * k, r["Fx"] * k, r["Fy"] * k
