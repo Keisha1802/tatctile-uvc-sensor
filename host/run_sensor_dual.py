@@ -1420,6 +1420,13 @@ def main():
     if clean_cfg:
         rsf.apply_clean_config(base)
         print("[INFO] CLEAN settings (deadzone 0, EMA 0, tavg 1, rebaseline off); saved config not used")
+    for _a in args:                                          # depth cut-offs (twin / weight tests)
+        if _a.startswith("--depth-min="):
+            base.depth_min = float(_a.split("=", 1)[1]); print(f"[INFO] depth_min = {base.depth_min} mm")
+        elif _a.startswith("--deadzone="):
+            base.flow_deadzone = float(_a.split("=", 1)[1]); print(f"[INFO] flow_deadzone = {base.flow_deadzone} px")
+        elif _a.startswith("--depth-open="):
+            base.depth_open = int(_a.split("=", 1)[1]); print(f"[INFO] depth_open = {base.depth_open}")
     if "--no-rebase" in args or "no-rebase" in args:          # keep the reference until 'r' (static loads,
         base.auto_rebaseline = False                            # weights): no snap-to-rest re-baseline
         base.rebaseline_hold = 0

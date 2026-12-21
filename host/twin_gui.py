@@ -8,8 +8,9 @@ contact area / centre, and a 10 s force plot.
     ./run.sh --script=twin_gui.py --usb=camera4 -- --usb-size=512x384 --usb-fps=40 --dis=full gpu
     options (before --): --gel=25x32  --gain=1.28 (depth gain)  --dx=0.4 (twin grid mm)  --demo
                          --floor=0.015 (depth noise floor, mm)  --screenshot=FILE (demo preview, no window)
-                         --auto-ref   keep the sensor's automatic re-referencing (default here: OFF, so a
-                                      static weight is not absorbed into the reference; zero with [r])
+                         --auto-ref   keep the sensor's automatic re-referencing and its depth cut-offs
+                                      (default here: re-referencing OFF, depth_min 0.005 mm, no speck filter, flow deadzone 0, so
+                                      a light static weight is not absorbed or cut away; zero with [r])
 
 Keys: [s] snapshot (depth .npy + picture + twin numbers -> grasp_logs/twin_*)   [c] record CSV on/off
       [r] zero the sensor   [q] quit
@@ -124,7 +125,7 @@ def main():
     demo = "--demo" in own
     shot = SG.opt(own, "screenshot", None)
     if "--auto-ref" not in own:                          # static loads: no automatic re-referencing
-        extra = extra + [a for a in ("--no-rebase", "--aref=off")
+        extra = extra + [a for a in ("--no-rebase", "--aref=off", "--depth-min=0.005", "--depth-open=0", "--deadzone=0")
                          if not any(e.startswith(a.split("=")[0]) for e in extra)]
     src = SG.Demo(gw, gh) if demo else SG.Live(SG.opt(own, "usb", "camera1"), extra)
     twin = RT.TwinWorker(gw, gh, dx=SG.opt(own, "dx", 0.4, float), gain=SG.opt(own, "gain", RT.DEPTH_GAIN, float))
