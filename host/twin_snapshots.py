@@ -1,6 +1,6 @@
 """Run the reverse gel twin on saved GUI snapshots (grasp_logs/snapshot_*_depth_mm.npy).
 
-    python3 twin_snapshots.py grasp_logs/snapshot_*_depth_mm.npy [--gel=25x32] [--gain=1.28] [--weights=20,50,100,...]
+    python3 twin_snapshots.py "grasp_logs/twin_*_depth_mm.npy" [--gel=25x32] [--gain=1.28] [--weights=20,50,100,...]
 
 Prints Fz (N), contact area and centre per snapshot. With --weights (grams, same order as the files)
 it also prints the true force (g x 9.81 mN) and the error, and the depth gain that would make the twin
