@@ -30,7 +30,7 @@ for i, f in enumerate(files):
         z = np.load(f); mm = gw / float(z["w"]) * gain
         fx, fy = z["fx"] * mm, z["fy"] * mm
         g = np.hypot(fx, fy)                                  # "peak" column = max dot displacement (mm)
-        r = T.solve(fx, fy) if g.max() > 0.005 else dict(Fz=0.0, p=None)
+        r = T.solve(fx, fy, outer=2) if g.max() > 0.005 else dict(Fz=0.0, p=None)
         p = r.get("p")
         r["area_mm2"] = float((p > 0.05 * p.max()).sum() * T.dx ** 2) if p is not None and p.max() > 0 else 0.0
         r["centre"] = (r.get("Fx", 0.0), r.get("Fy", 0.0))   # (shown as Fx, Fy for the flow twin)
@@ -42,6 +42,15 @@ for i, f in enumerate(files):
         Ft = wts[i] * 9.81e-3; rows.append((Ft, r["Fz"]))
         line += f"   {Ft:6.2f}  {100 * (r['Fz'] - Ft) / max(Ft, 1e-9):+6.0f}"
     print(line)
+if rows and flowmode:                                    # flow twin: power-law calibration F = a * Fz^b
+    Ft, Fm = np.array(rows).T; ok = Fm > 0
+    if ok.sum() >= 2:
+        b, la = np.polyfit(np.log(Fm[ok]), np.log(Ft[ok]), 1); a = float(np.exp(la))
+        pred = a * Fm[ok] ** b
+        print(f"\nraw twin mean |error| {np.mean(np.abs(Fm[ok] - Ft[ok]) / Ft[ok]) * 100:.0f} %   ->  calibrated "
+              f"F = {a:.3f} * Fz^{b:.3f}: errors " + " ".join(f"{100 * (q - t) / t:+.0f}%" for q, t in zip(pred, Ft[ok]))
+              + f"\n   use it in the GUI: --cal={a:.3f},{b:.3f}")
+    rows = []
 if rows:
     Ft, Fm = np.array(rows).T; ok = Fm > 0
     # force is ~linear in depth for this model -> gain that fits the weights (least squares through 0)

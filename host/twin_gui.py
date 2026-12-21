@@ -8,6 +8,7 @@ contact area / centre, and a 10 s force plot.
     ./run.sh --script=twin_gui.py --usb=camera4 -- --usb-size=512x384 --usb-fps=40 --dis=full gpu
     Default: the twin works on the sensor's RAW DOT FLOW (normal + shear force; c1 = 1.37 x datasheet,
     dots at the skin / Solaris interface). --depth-twin = the older twin on the depth map.
+    --cal=a,b   force = a * twin^b from the weight test (default flow_twin.CAL; --cal=none = raw model force)
     options (before --): --gel=25x32  --gain=1.28 (depth gain)  --dx=0.4 (twin grid mm)  --demo
                          --floor=0.015 (depth noise floor, mm)  --screenshot=FILE (demo preview, no window)
                          --auto-ref   keep the sensor's automatic re-referencing and its depth cut-offs
@@ -176,7 +177,9 @@ def main():
         extra = extra + ["--udp-flow=48"]                 # the sensor sends its raw dot flow
     src = SG.Demo(gw, gh) if demo else FlowLive(SG.opt(own, "usb", "camera1"), extra)
     if mode == "flow":                                   # twin from the raw dot flow (normal + shear force)
-        twin = FT.FlowWorker(gw, gh, dx=SG.opt(own, "dx", 0.5, float), gain=SG.opt(own, "gain", 1.0, float))
+        cal = SG.opt(own, "cal", None)
+        cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.CAL)
+        twin = FT.FlowWorker(gw, gh, dx=SG.opt(own, "dx", 0.5, float), gain=SG.opt(own, "gain", 1.0, float), cal=cal)
     else:                                                # twin from the sensor's depth map
         twin = RT.TwinWorker(gw, gh, dx=SG.opt(own, "dx", 0.4, float), gain=SG.opt(own, "gain", RT.DEPTH_GAIN, float))
     S = dict(gw=gw, gh=gh, f={}, g=None, twin=twin, rec=None, floor=SG.opt(own, "floor", 0.015, float), hist=collections.deque(maxlen=2000),

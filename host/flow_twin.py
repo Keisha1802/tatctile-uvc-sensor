@@ -7,6 +7,9 @@ from gel_layer import GelLayer, LAYERS_DATASHEET
 from reverse_twin import _cg
 
 C1_SCALE = 1.37          # fine-mesh FEBio + MTS (21 Dec 2026): c1 = 1.37 x datasheet
+# force calibration F = a * Fz_twin ** b, fitted on weights (camera4, 7 mm cylinder, 100 g - 1 kg, 21 Dec 2026):
+# within +-15 % over 1-10 N. b < 1: the real sensor's flow grows faster than the linear gel model at high loads.
+CAL = (1.536, 0.610)
 
 
 class FlowTwin:
@@ -52,58 +55,68 @@ class FlowTwin:
         import cv2
         return cv2.resize(np.asarray(a, np.float32), (self.nx, self.ny), interpolation=cv2.INTER_AREA).astype(float)
 
-    def solve(self, ux_mm, uy_mm, mask=None, iters=60, reg=1e-3, outer=8):
-        """ux/uy: dot-layer displacement maps (mm) over the gel window. mask: contact support (bool map,
-        any size) - if None it is found from a first unconstrained pass."""
+    def solve(self, ux_mm, uy_mm, mask=None, iters=80, reg=1e-3, outer=6, border_mm=1.6, sup_frac=0.3,
+              shear=True):
+        """ux/uy: dot-layer displacement maps (mm) over the gel window. The outer border_mm of the window is not
+        fitted (the sensor's soft boundary mask distorts the flow there). Contact support = where the smoothed
+        flow divergence (a press pushes the dots OUTWARD: positive divergence over the contact) is above
+        sup_frac x its peak, slightly grown; or the given mask."""
+        import cv2
         ux, uy = self._resample(ux_mm), self._resample(uy_mm)
-        al = np.zeros(2)
-        mx, my = float(ux.mean()), float(uy.mean())
+        b = max(1, int(round(border_mm / self.dx)))
+        w = np.zeros((self.ny, self.nx)); w[b:-b, b:-b] = 1.0
+        ux, uy = ux * w, uy * w
         lam = reg * float(np.max(np.abs(self.Gxp)) ** 2)
         if mask is None:
-            b = self._AT(ux, uy, al)
-            # support from the flow with its net translation (= shear) removed: a press is a radial pattern
-            ux0, uy0 = ux - mx, uy - my
-            b = self._AT(ux0, uy0, al)
-            p0 = _cg(lambda v: self._AT(*self._A(v.reshape(b.shape), al), al).ravel() + lam * v,
-                     b.ravel(), np.zeros(b.size), iters).reshape(b.shape)
-            sup = p0 > 0.25 * p0.max() if p0.max() > 0 else np.zeros_like(p0, bool)
+            dv = np.gradient(ux, self.dx, axis=1) + np.gradient(uy, self.dx, axis=0)
+            dv = cv2.GaussianBlur(dv.astype(np.float32), (0, 0), 1.0 / self.dx) * w
+            sup = dv > sup_frac * max(float(dv.max()), 1e-12)
+            if sup.any():                                   # keep the main blob, grow it a little
+                n, lab, st, _ = cv2.connectedComponentsWithStats(sup.astype(np.uint8), 8)
+                k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+                sup = cv2.dilate((lab == k).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
         else:
             sup = self._resample(mask.astype(float)) > 0.5
+        al = np.zeros(2)
         p = np.zeros((self.ny, self.nx))
-        for _ in range(outer):                               # alternate: p on the support (p >= 0), then alpha
+        Aw = lambda q, al: tuple(a * w for a in self._A(q, al))
+        for _ in range(outer if shear else 1):              # alternate: p on the support (p >= 0), then alpha
             m = sup.copy()
             for _a in range(3):
                 n = int(m.sum())
                 if n == 0:
                     break
-                def AtA(v, m=m):
+                def AtA(v, m=m, al=al):
                     q = np.zeros_like(p); q[m] = v
-                    return self._AT(*self._A(q, al), al)[m] + lam * v
+                    return self._AT(*Aw(q, al), al)[m] + lam * v
                 v = _cg(AtA, self._AT(ux, uy, al)[m], p[m], iters)
                 p = np.zeros_like(p); p[m] = v
                 if (v >= 0).all():
                     break
                 m = m & (p > 0)
             p = np.maximum(p, 0)
-            # alpha: least squares for the shear part given p
+            if not shear or p.max() <= 0:
+                break
             P = self._f(p)
-            bx = self._i(self.Gxx * P), self._i(self.Gxy * P)        # d(ux,uy)/d alpha_x
-            by = self._i(self.Gxy * P), self._i(self.Gyy * P)        # d(ux,uy)/d alpha_y
-            r0 = (ux - self._i(self.Gxp * P), uy - self._i(self.Gyp * P))
-            M = np.array([[np.sum(bx[0] * bx[0] + bx[1] * bx[1]), np.sum(bx[0] * by[0] + bx[1] * by[1])],
-                          [np.sum(bx[0] * by[0] + bx[1] * by[1]), np.sum(by[0] * by[0] + by[1] * by[1])]])
+            bx = self._i(self.Gxx * P) * w, self._i(self.Gxy * P) * w
+            by = self._i(self.Gxy * P) * w, self._i(self.Gyy * P) * w
+            r0 = (ux - self._i(self.Gxp * P) * w, uy - self._i(self.Gyp * P) * w)
+            M = np.array([[np.sum(bx[0] ** 2 + bx[1] ** 2), np.sum(bx[0] * by[0] + bx[1] * by[1])],
+                          [np.sum(bx[0] * by[0] + bx[1] * by[1]), np.sum(by[0] ** 2 + by[1] ** 2)]])
             rhs = np.array([np.sum(bx[0] * r0[0] + bx[1] * r0[1]), np.sum(by[0] * r0[0] + by[1] * r0[1])])
-            al = np.linalg.solve(M + 1e-12 * np.eye(2), rhs) if p.max() > 0 else np.zeros(2)
+            al = np.clip(np.linalg.solve(M + 1e-12 * np.eye(2), rhs), -1.5, 1.5)
         a = self.dx ** 2; Fz = float(p.sum() * a)
-        return dict(Fz=Fz, Fx=float(al[0] * Fz), Fy=float(al[1] * Fz), p=p, alpha=al, support=sup)
+        fit = Aw(p, al); res = float(np.sqrt(np.sum((fit[0] - ux) ** 2 + (fit[1] - uy) ** 2) /
+                                            max(np.sum(ux ** 2 + uy ** 2), 1e-12)))
+        return dict(Fz=Fz, Fx=float(al[0] * Fz), Fy=float(al[1] * Fz), p=p, alpha=al, support=sup, residual=res)
 
 
 class FlowWorker:
     """runs FlowTwin in its own thread on the newest flow grid. submit((fx_px, fy_px, W_px)) ->
     .result = dict(Fz, Fx, Fy, p, alpha, support, t) or None."""
-    def __init__(self, gel_w, gel_h, dx=0.5, gain=1.0, min_px=0.05):
+    def __init__(self, gel_w, gel_h, dx=0.5, gain=1.0, min_px=0.05, cal=CAL, outer=2):
         import threading
-        self.args, self.gain, self.min_px = (gel_w, gel_h, dx), gain, min_px
+        self.args, self.gain, self.min_px, self.cal, self.outer = (gel_w, gel_h, dx), gain, min_px, cal, outer
         self.result, self.rate, self.ready, self.err = None, 0.0, False, None
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
@@ -133,7 +146,11 @@ class FlowWorker:
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())
                 continue
             mm = self.args[0] / float(W) * self.gain                # px of the working grid -> mm
-            r = T.solve(fx * mm, fy * mm)
+            r = T.solve(fx * mm, fy * mm, outer=self.outer)
+            r["Fz_raw"] = r["Fz"]
+            if self.cal and r["Fz"] > 0:                       # weight calibration (power law)
+                k = self.cal[0] * r["Fz"] ** self.cal[1] / r["Fz"]
+                r["Fz"], r["Fx"], r["Fy"] = r["Fz"] * k, r["Fx"] * k, r["Fy"] * k
             p = r["p"]; a = T.dx ** 2; ps = max(float(p.sum()), 1e-12)
             yy, xx = np.mgrid[0:T.ny, 0:T.nx]
             r["area_mm2"] = float((p > 0.05 * p.max()).sum() * a) if p.max() > 0 else 0.0
