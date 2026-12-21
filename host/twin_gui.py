@@ -7,7 +7,9 @@ contact area / centre, and a 10 s force plot.
 
     ./run.sh --script=twin_gui.py --usb=camera4 -- --usb-size=512x384 --usb-fps=40 --dis=full gpu
     options (before --): --gel=25x32  --gain=1.28 (depth gain)  --dx=0.4 (twin grid mm)  --demo
-                         --screenshot=FILE (demo preview, no window)
+                         --floor=0.015 (depth noise floor, mm)  --screenshot=FILE (demo preview, no window)
+                         --auto-ref   keep the sensor's automatic re-referencing (default here: OFF, so a
+                                      static weight is not absorbed into the reference; zero with [r])
 
 Keys: [s] snapshot (depth .npy + picture + twin numbers -> grasp_logs/twin_*)   [c] record CSV on/off
       [r] zero the sensor   [q] quit
@@ -24,17 +26,15 @@ T_SPAN = 10.0
 
 
 def prep_depth(S, g):
-    """the same de-noising as sensor_gui (EMA, noise floor, clean-up, flat when no contact)"""
+    """de-noising like sensor_gui (EMA, noise floor, clean-up) but NOT zeroed when the sensor reports no
+    contact: a light static weight barely moves the dots, so the contact flag can stay off"""
     if g is None:
         return None
     g = g.astype(np.float32)
     gp = S.get("_g_ema")
     g = g if gp is None or gp.shape != g.shape else 0.55 * g + 0.45 * gp
     S["_g_ema"] = g
-    g = SG.clean_depth(np.clip(g - SG.NOISE_FLOOR, 0, None))
-    if not S["f"].get("contact"):
-        g = np.zeros_like(g)
-    return g
+    return SG.clean_depth(np.clip(g - S.get("floor", 0.015), 0, None))
 
 
 def draw(S, W, H):
@@ -46,7 +46,8 @@ def draw(S, W, H):
     tw = S["twin"]; ok = S.get("online", True)
     cv2.circle(img, (20, 36), 4, SG.GREEN if ok else SG.RED, -1, cv2.LINE_AA)
     SG.text(img, f"{'Connected' if ok else 'No sensor data'}  ·  {S['src']}  ·  gel {S['gw']:.0f} x {S['gh']:.0f} mm"
-                 f"  ·  depth gain {tw.gain:.2f}  ·  twin {tw.rate:.0f} Hz", (30, 40), 11, SG.DIM)
+                 f"  ·  depth gain {tw.gain:.2f}  ·  floor {S['floor']:.3f} mm  ·  auto-ref {S.get('aref', 'off')}"
+                 f"  ·  twin {tw.rate:.0f} Hz", (30, 40), 11, SG.DIM)
     rec = S.get("rec")
     SG.text(img, ("● Recording " + os.path.basename(rec[2])) if rec else "[s] snapshot   [c] record   [r] zero   [q] quit",
             (W - 16, 30), 12, SG.RED if rec else SG.DIM, "m", "rs")
@@ -122,10 +123,14 @@ def main():
     gw, gh = (float(v) for v in SG.opt(own, "gel", "25x32").lower().split("x"))
     demo = "--demo" in own
     shot = SG.opt(own, "screenshot", None)
+    if "--auto-ref" not in own:                          # static loads: no automatic re-referencing
+        extra = extra + [a for a in ("--no-rebase", "--aref=off")
+                         if not any(e.startswith(a.split("=")[0]) for e in extra)]
     src = SG.Demo(gw, gh) if demo else SG.Live(SG.opt(own, "usb", "camera1"), extra)
     twin = RT.TwinWorker(gw, gh, dx=SG.opt(own, "dx", 0.4, float), gain=SG.opt(own, "gain", RT.DEPTH_GAIN, float))
-    S = dict(gw=gw, gh=gh, f={}, g=None, twin=twin, rec=None, hist=collections.deque(maxlen=2000),
+    S = dict(gw=gw, gh=gh, f={}, g=None, twin=twin, rec=None, floor=SG.opt(own, "floor", 0.015, float), hist=collections.deque(maxlen=2000),
              src="DEMO (synthetic)" if demo else SG.opt(own, "usb", "camera1"))
+    S["aref"] = "on" if "--auto-ref" in own else "off"
     W, H = (int(v) for v in SG.opt(own, "size", "1280x800").lower().split("x"))
     logdir = os.path.join(SG.HERE, "grasp_logs")
 

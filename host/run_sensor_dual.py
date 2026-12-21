@@ -1420,6 +1420,10 @@ def main():
     if clean_cfg:
         rsf.apply_clean_config(base)
         print("[INFO] CLEAN settings (deadzone 0, EMA 0, tavg 1, rebaseline off); saved config not used")
+    if "--no-rebase" in args or "no-rebase" in args:          # keep the reference until 'r' (static loads,
+        base.auto_rebaseline = False                            # weights): no snap-to-rest re-baseline
+        base.rebaseline_hold = 0
+        print("[INFO] auto re-baseline OFF (--no-rebase): the reference changes only with 'r'")
     if "track=adaptive" in args or "--track=adaptive" in args:
         rsf.set_tracking(base, "adaptive")
     elif "track=single" in args or "--track=single" in args:
