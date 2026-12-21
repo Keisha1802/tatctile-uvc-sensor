@@ -49,7 +49,10 @@ class FlowLive(SG.Live):
             if m.get("flow"):
                 self.flow = FlowLive.last_flow = decode_flow(m["flow"])
                 if TWIN is not None and self.flow is not None:
-                    TWIN.submit(self.flow, bool(m.get("contact")))
+                    g_ = self.g if m.get("contact") and self.g is not None else None
+                    if g_ is not None:                     # cleaned like sensor_gui's depth (map shape only)
+                        g_ = SG.clean_depth(np.clip(g_.astype(np.float32) - SG.NOISE_FLOOR, 0, None))
+                    TWIN.submit(self.flow, bool(m.get("contact")), g_)
             for e in m.get("events") or []:
                 self.events.append(e)
             self.n_feat = getattr(self, "n_feat", 0) + 1

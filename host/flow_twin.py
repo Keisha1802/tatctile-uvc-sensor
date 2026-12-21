@@ -123,14 +123,16 @@ class FlowWorker:
         # steadiness: EMA on the incoming flow (weight of the new frame), a median of the last 3 forces
         # (kills single-frame spikes) and an EMA on the shown forces; ~0.2 s lag at 15 Hz
         self.smooth_in, self.smooth_out = smooth_in, smooth_out
-        self._fprev, self._hist, self._out, self._contact = None, [], None, None
+        self._fprev, self._hist, self._out, self._contact, self._depth = None, [], None, None, None
         self.idle_px = 0.6        # without the sensor's contact flag, a press must move some dots > 0.6 px
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
 
-    def submit(self, f, contact=None):
-        """f = (fx_px, fy_px, W_px); contact = the sensor's own contact flag (None = unknown)"""
-        self._f, self._contact = f, contact; self._ev.set()
+    def submit(self, f, contact=None, depth=None):
+        """f = (fx_px, fy_px, W_px); contact = the sensor's own contact flag (None = unknown); depth = the sensor's
+        (cleaned) depth grid in mm, optional: then the pressure MAP follows the depth shape (contact problem on the
+        depth, like the depth twin) and is scaled to the flow twin's calibrated force"""
+        self._f, self._contact, self._depth = f, contact, depth; self._ev.set()
 
     def close(self):
         self._stop = True; self._ev.set()
@@ -183,6 +185,19 @@ class FlowWorker:
                 self._out = self.smooth_out * med + (1 - self.smooth_out) * self._out
             r["Fz_frame"] = r["Fz"]
             r["Fz"], r["Fx"], r["Fy"] = (float(v) for v in self._out)
+            d = self._depth
+            if d is not None and float(np.max(d)) > 0.02 and r["Fz"] > 0:
+                try:                                       # pressure MAP from the depth shape, total = twin force
+                    if getattr(self, "_rt", None) is None:
+                        from reverse_twin import ReverseTwin
+                        self._rt = ReverseTwin(self.args[0], self.args[1], dx=0.5)
+                    rt = self._rt; uzd = rt._resample(d)
+                    ps = rt.contact_solve(uzd, uzd > max(0.35 * uzd.max(), 0.02), cg_iters=120)
+                    tot = float(ps.sum()) * rt.dx ** 2
+                    if tot > 0:
+                        r["p"] = ps * (r["Fz"] / tot); r["uz"] = rt.forward(ps)[0]   # model surface (no edge stripes)
+                except Exception:
+                    pass
             r["t"] = time.monotonic(); self.result = r
             n += 1
             if time.monotonic() - t0 > 2.0:
@@ -200,7 +215,7 @@ def _proc_main(conn, args, kw, max_hz):
     last, t_send = None, 0.0
     while True:
         got = None
-        while conn.poll(0.02):                            # drain: keep only the newest flow
+        while conn.poll(0.02):                            # drain: keep only the newest flow (+ depth)
             m = conn.recv()
             if m is None:
                 w.close(); return
@@ -252,9 +267,9 @@ class FlowProc:
             if "Fz" in m:
                 self.result = dict(Fz=m["Fz"], Fx=m["Fx"], Fy=m["Fy"], p=m["p"], uz=m["uz"], t=time.monotonic())
 
-    def submit(self, f, contact=None):
+    def submit(self, f, contact=None, depth=None):
         try:
-            self._c.send((f, contact))
+            self._c.send((f, contact, depth))
         except (OSError, ValueError):
             pass
 
