@@ -10,8 +10,9 @@ The twin works on the sensor's RAW DOT FLOW (flow_twin.py: c1 = 1.37 x datasheet
 interface), calibrated on weights: F = a * Fz^b (flow_twin.CAL, mean ~10 %, max ~20 % over 1-10 N on camera4).
 Options before --:  --cal=a,b (or --cal=none)   --twin-dx=0.8 (model grid, mm)   --auto-ref (keep the sensor's
 automatic re-referencing; default here OFF so a static load stays until Zero / r)
-The sensor runs with --deadzone=0 (light touches are kept) and --udp-flow=48 (sends its flow); its depth picture
-keeps the usual filters, so the DEPTH tile and 3-D view look as always.
+The sensor runs with ALL its usual filters (flow deadzone, depth gate, speck filter), so every tile looks as
+always; with --udp-flow=48 it also sends its flow from BEFORE the deadzone, which is what the twin uses (light
+touches are kept for the twin only).
 Snapshot button: also saves the flow (snapshot_*_flow.npz) and prints the twin force; then
     python3 twin_snapshots.py "grasp_logs/snapshot_*_flow.npz" --weights=100,200,...
 """
@@ -116,7 +117,7 @@ def main():
     args = sys.argv[1:]
     own, extra = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
     gw, gh = (float(v) for v in SG.opt(own, "gel", "25x32").lower().split("x"))
-    add = ["--deadzone=0", "--udp-flow=48"] + ([] if "--auto-ref" in own else ["--no-rebase", "--aref=off"])
+    add = ["--udp-flow=48"] + ([] if "--auto-ref" in own else ["--no-rebase", "--aref=off"])
     extra = extra + [a for a in add if not any(e.startswith(a.split("=")[0]) for e in extra)]
     cal = SG.opt(own, "cal", None)
     cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.CAL)

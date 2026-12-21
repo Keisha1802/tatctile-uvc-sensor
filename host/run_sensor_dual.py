@@ -274,7 +274,8 @@ class CamPipe(threading.Thread):
                 for e_ in ev_:
                     print(f"[TACTILE] {self.name_}: {e_}")
                 if self.ros is not None:
-                    self.ros.publish(self.name_, f_, ev_, depth_mm, self._shape_grid(res, t_now), flow)
+                    self.ros.publish(self.name_, f_, ev_, depth_mm, self._shape_grid(res, t_now),
+                                     res.get("flow_raw", flow) if isinstance(res, dict) else flow)   # twin: flow before the deadzone
                 self._aref_n = getattr(self, "_aref_n", 0) + 1
                 if self.aref is not None and (self._aref_n % 2 == 0 or f_["contact"]):
                     why = self.aref.update(flow, bool(f_["contact"]),
