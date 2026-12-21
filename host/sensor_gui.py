@@ -801,6 +801,8 @@ def draw_simple(img, S, A, W, H, HB):
         S["surf_img"] = si
     img[s_y + 28:s_y + 28 + si.shape[0], 16:16 + si.shape[1]] = si
     pill(img, 22, s_y + 52, f"peak {A.get('depth', 0):.3f} mm", DIM, 11)
+    if S.get("twin") is not None:
+        twin_inset(img, S, LW - 16, s_y + 36)
     S["surf_box"] = (16, s_y + 28, LW - 6, s_y + s_h)
     S["hit"].pop("mesh", None)
     S["hit"].pop("reset", None)
@@ -824,9 +826,14 @@ def draw_simple(img, S, A, W, H, HB):
             ("TWIST", f"{A.get('twist', 0):+.1f}°"),
             ("CENTRE", f"{A.get('cx_mm', 0):+.1f}, {A.get('cy_mm', 0):+.1f} mm")]
     half = (3 * third + 16 - 8) // 2                     # (no LOAD card: the force is not reliable yet)
+    tw = S.get("twin")
+    if tw is not None:                                    # --twin: normal force from the reverse gel twin
+        nums.append(("FORCE (TWIN)", "starting …" if not tw.ready else f"{A.get('twin_F') or 0.0:.2f} N"))
     for i, (t, v) in enumerate(nums):
         if i < 3:
             cx_, cy_, ww = x0 + i * (third + 8), y, third
+        elif len(nums) == 6:
+            cx_, cy_, ww = x0 + (i - 3) * (third + 8), y + 66, third
         else:
             cx_, cy_, ww = x0 + (i - 3) * (half + 8), y + 66, half
         panel(img, cx_, cy_, ww, 58, t)
@@ -914,6 +921,26 @@ def draw_simple(img, S, A, W, H, HB):
             Q = np.array([[gx0 + gw_ - gw_ * (now - t) / 10.0, gy0 + gh_ - 2 - (gh_ - 4) * max(0.0, v) / top]
                           for t, v in pts], np.int32)
             cv2.polylines(img, [Q], False, col, 2, cv2.LINE_AA)
+
+
+def twin_inset(img, S, x1, y0):
+    """small pressure map from the reverse twin, top-right of the 3-D panel (x1 = right edge)"""
+    tw = S["twin"]; r = tw.result
+    ih = 150; iw = int(ih * S["gw"] / S["gh"])
+    x0 = x1 - iw - 12
+    rrect(img, (x0 - 8, y0), (x1, y0 + ih + 44), PANEL, 6)
+    rrect(img, (x0 - 8, y0), (x1, y0 + ih + 44), BORDER, 6, fill=False)
+    p = None if r is None else r.get("p")
+    if p is not None and float(p.max()) > 0:
+        pk = float(p.max())
+        im = cv2.applyColorMap(np.clip(255 * p / pk, 0, 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
+        img[y0 + 22:y0 + 22 + ih, x0:x0 + iw] = cv2.resize(im, (iw, ih), interpolation=cv2.INTER_NEAREST)
+        sub = f"{r['Fz']:.2f} N  ·  peak {1000 * pk:.0f} kPa"
+    else:
+        cv2.rectangle(img, (x0, y0 + 22), (x0 + iw, y0 + 22 + ih), (0, 0, 0), -1)
+        sub = tw.err or ("building gel model …" if not tw.ready else "no contact")
+    text(img, "PRESSURE (twin)", (x0, y0 + 16), 10, DIM, "b")
+    text(img, sub, (x0, y0 + ih + 38), 11, TXT, "m")
 
 
 def paste_tiles(img, S):
@@ -1365,7 +1392,25 @@ class Demo:
 
 # ------------------------------------------------------------------------------------------------ main
 REC_KEYS = ["state", "depth", "volume", "force", "shear_force", "area_mm2", "cx_mm", "cy_mm", "shear_x", "shear_y", "twist",
-            "slip", "slip_score", "phase", "load_rate", "k_growth", "radius"]
+            "slip", "slip_score", "phase", "load_rate", "k_growth", "radius", "twin_F", "twin_area_mm2"]
+
+
+def make_twin(own, gw, gh):
+    """--twin [--twin-gain=1.28] [--twin-dx=0.4]: reverse gel twin (normal force + pressure map), own thread"""
+    if "--twin" not in own:
+        return None
+    import reverse_twin
+    return reverse_twin.TwinWorker(gw, gh, dx=opt(own, "twin-dx", 0.4, float),
+                                   gain=opt(own, "twin-gain", reverse_twin.DEPTH_GAIN, float))
+
+
+def twin_update(S, A):
+    """put the newest twin result into A (twin_F in N); stale (> 1 s) or off -> None"""
+    tw = S.get("twin")
+    r = None if tw is None else tw.result
+    ok = r is not None and time.monotonic() - r["t"] < 1.0
+    A["twin_F"] = r["Fz"] if ok else None
+    A["twin_area_mm2"] = r["area_mm2"] if ok else None
 
 
 def main():
@@ -1389,6 +1434,7 @@ def main():
     S = dict(view=dict(VIEW0), gw=gw, gh=gh, A={}, f={}, events=[], rec=None,
              hist={k: collections.deque(maxlen=600) for k in ("depth", "load", "shear", "slip")},
              src="DEMO (synthetic)" if demo else opt(own, "usb", "camera1"))
+    S["twin"] = make_twin(own, gw, gh)
     W, H = (int(v) for v in opt(own, "size", "1600x900").lower().split("x"))
     logdir = os.path.join(HERE, "grasp_logs")
 
@@ -1407,6 +1453,11 @@ def main():
             S["f"], S["g"] = src.f, src.g
             S["g_view"] = view_depth(src.g, S["gw"])
             S["A"] = an(src.f, src.g, now=k / 25.0)
+            if S["twin"] is not None and k == int(opt(own, "shot-frames", "75")) - 1:
+                S["twin"].submit(src.g); t_w = time.monotonic()
+                while time.monotonic() - t_w < 60 and (S["twin"].result is None or S["twin"].err):
+                    time.sleep(0.1)
+                twin_update(S, S["A"])
             now = time.monotonic()
             for key_, v_ in (("depth", S["A"]["depth"]), ("load", S["A"]["area_mm2"]), ("shear", S["A"]["shear"]),
                              ("slip", S["A"]["slip_score"])):
@@ -1497,7 +1548,10 @@ def main():
                         g_ = np.zeros_like(g_)
                 S["g"] = g_
                 S["g_view"] = view_depth(g_, S["gw"])
+                if S["twin"] is not None:
+                    S["twin"].submit(g_)
                 A = an(S["f"], S["g"])
+                twin_update(S, A)
                 # smooth the shown numbers a little (the classification inside an() uses the raw values)
                 pa = S.get("_A_ema") or {}
                 for k_ in ("depth", "volume", "force", "area_mm2", "shear", "shear_force", "twist", "cx_mm", "cy_mm"):
