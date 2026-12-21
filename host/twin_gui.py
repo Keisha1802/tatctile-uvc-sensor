@@ -148,7 +148,7 @@ def main():
     extra = extra + [a for a in add if not any(e.startswith(a.split("=")[0]) for e in extra)]
     cal = SG.opt(own, "cal", None)
     cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.CAL)
-    TWIN = FT.FlowWorker(gw, gh, dx=SG.opt(own, "twin-dx", 0.8, float), cal=cal)
+    TWIN = FT.FlowProc(gw, gh, max_hz=SG.opt(own, "twin-hz", 8.0, float), dx=SG.opt(own, "twin-dx", 0.8, float), cal=cal)
     # reuse sensor_gui as it is: its Live source gets the flow, its analysis gets the twin numbers, its drawing gets
     # the TWIN panel; everything else (layout, depth tile, 3-D view, buttons, recording) is sensor_gui's own.
     SG.Live, SG.Analysis = FlowLive, TwinAnalysis

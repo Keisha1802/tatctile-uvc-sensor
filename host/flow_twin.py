@@ -187,3 +187,79 @@ class FlowWorker:
             n += 1
             if time.monotonic() - t0 > 2.0:
                 self.rate, n, t0 = n / (time.monotonic() - t0), 0, time.monotonic()
+
+
+def _proc_main(conn, args, kw, max_hz):
+    """child process: FlowWorker on the newest flow from the pipe; results back at most max_hz"""
+    import os, time
+    try:
+        os.nice(10)                                       # the sensor and the GUI come first
+    except OSError:
+        pass
+    w = FlowWorker(*args, **kw)
+    last, t_send = None, 0.0
+    while True:
+        got = None
+        while conn.poll(0.02):                            # drain: keep only the newest flow
+            m = conn.recv()
+            if m is None:
+                w.close(); return
+            got = m
+        if got is not None:
+            w.submit(*got)
+        r = w.result
+        now = time.monotonic()
+        if (r is not last and now - t_send >= 1.0 / max_hz) or (w.ready and t_send == 0.0):
+            last, t_send = r, now
+            msg = dict(ready=w.ready, err=w.err, rate=w.rate)
+            if r is not None:
+                msg.update({k: r.get(k) for k in ("Fz", "Fx", "Fy")})
+                for k in ("p", "uz"):
+                    v = r.get(k)
+                    msg[k] = None if v is None else np.asarray(v, np.float32)
+            conn.send(msg)
+
+
+class FlowProc:
+    """FlowWorker in its OWN PROCESS (one thread, nice 10, results at most max_hz): the GUI process and its GIL
+    stay free, so the camera / GUI frame rates are not pulled down. Same interface as FlowWorker."""
+    def __init__(self, gel_w, gel_h, max_hz=8.0, **kw):
+        import multiprocessing as mp, os, threading
+        self.result, self.rate, self.ready, self.err = None, 0.0, False, None
+        self.gain = kw.get("gain", 1.0)
+        ctx = mp.get_context("spawn")
+        self._c, child = ctx.Pipe()
+        old = {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
+        for k in old:
+            os.environ[k] = "1"                           # one core for the twin
+        self._p = ctx.Process(target=_proc_main, args=(child, (gel_w, gel_h), kw, max_hz), daemon=True)
+        self._p.start()
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        threading.Thread(target=self._rx, daemon=True).start()
+
+    def _rx(self):
+        import time
+        while True:
+            try:
+                m = self._c.recv()
+            except (EOFError, OSError):
+                return
+            self.ready, self.err, self.rate = m["ready"], m["err"], m["rate"]
+            if "Fz" in m:
+                self.result = dict(Fz=m["Fz"], Fx=m["Fx"], Fy=m["Fy"], p=m["p"], uz=m["uz"], t=time.monotonic())
+
+    def submit(self, f, contact=None):
+        try:
+            self._c.send((f, contact))
+        except (OSError, ValueError):
+            pass
+
+    def close(self):
+        try:
+            self._c.send(None)
+        except (OSError, ValueError):
+            pass
