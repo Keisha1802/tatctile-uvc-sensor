@@ -7,9 +7,10 @@ from gel_layer import GelLayer, LAYERS_DATASHEET
 from reverse_twin import _cg
 
 C1_SCALE = 1.37          # fine-mesh FEBio + MTS (21 Dec 2026): c1 = 1.37 x datasheet
-# force calibration F = a * Fz_twin ** b, fitted on weights (camera4, 7 mm cylinder, 100 g - 1 kg, 21 Dec 2026):
-# within +-15 % over 1-10 N. b < 1: the real sensor's flow grows faster than the linear gel model at high loads.
-CAL = (1.536, 0.610)
+# force calibration F = a * Fz_twin ** b, fitted on weights (camera4, 7 mm cylinder, 100 g - 1 kg, two runs,
+# 21 Dec 2026): mean error 9 %, max 17 % over 1-10 N; cross-check (fit on one run, test on the other) 11-12 %.
+# b < 1: the real sensor's flow grows faster than the linear gel model at high loads.
+CAL = (1.480, 0.600)
 
 
 class FlowTwin:
