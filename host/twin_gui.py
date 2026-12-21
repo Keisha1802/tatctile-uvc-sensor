@@ -23,6 +23,7 @@ import sensor_gui as SG
 import flow_twin as FT
 
 TWIN = None
+MAP_FROM_DEPTH = False        # --map=depth: pressure map shaped by the depth grid (default: from the flow)
 
 
 class FlowLive(SG.Live):
@@ -49,7 +50,7 @@ class FlowLive(SG.Live):
             if m.get("flow"):
                 self.flow = FlowLive.last_flow = decode_flow(m["flow"])
                 if TWIN is not None and self.flow is not None:
-                    g_ = self.g if m.get("contact") and self.g is not None else None
+                    g_ = self.g if MAP_FROM_DEPTH and m.get("contact") and self.g is not None else None
                     if g_ is not None:                     # cleaned like sensor_gui's depth (map shape only)
                         g_ = SG.clean_depth(np.clip(g_.astype(np.float32) - SG.NOISE_FLOOR, 0, None))
                     TWIN.submit(self.flow, bool(m.get("contact")), g_)
@@ -143,12 +144,13 @@ def twin_panel(img, S, x1, y0):
 
 
 def main():
-    global TWIN
+    global TWIN, MAP_FROM_DEPTH
     args = sys.argv[1:]
     own, extra = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
     gw, gh = (float(v) for v in SG.opt(own, "gel", "25x32").lower().split("x"))
     add = ["--udp-flow=48"] + ([] if "--auto-ref" in own else ["--no-rebase", "--aref=off"])
     extra = extra + [a for a in add if not any(e.startswith(a.split("=")[0]) for e in extra)]
+    MAP_FROM_DEPTH = SG.opt(own, "map", "flow") == "depth"
     cal = SG.opt(own, "cal", None)
     cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.CAL)
     TWIN = FT.FlowProc(gw, gh, max_hz=SG.opt(own, "twin-hz", 8.0, float), dx=SG.opt(own, "twin-dx", 0.8, float), cal=cal)

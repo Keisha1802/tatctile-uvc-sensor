@@ -56,7 +56,7 @@ class FlowTwin:
         import cv2
         return cv2.resize(np.asarray(a, np.float32), (self.nx, self.ny), interpolation=cv2.INTER_AREA).astype(float)
 
-    def solve(self, ux_mm, uy_mm, mask=None, iters=80, reg=1e-3, outer=6, border_mm=1.6, sup_frac=0.3,
+    def solve(self, ux_mm, uy_mm, mask=None, iters=80, reg=1e-3, outer=6, border_mm=1.6, sup_frac=0.3, smooth=0.0,
               shear=True):
         """ux/uy: dot-layer displacement maps (mm) over the gel window. The outer border_mm of the window is not
         fitted (the sensor's soft boundary mask distorts the flow there). Contact support = where the smoothed
@@ -89,7 +89,11 @@ class FlowTwin:
                     break
                 def AtA(v, m=m, al=al):
                     q = np.zeros_like(p); q[m] = v
-                    return self._AT(*Aw(q, al), al)[m] + lam * v
+                    out = self._AT(*Aw(q, al), al)[m] + lam * v
+                    if smooth > 0:                          # smoothness prior: penalise the Laplacian of p
+                        L = cv2.Laplacian(q.astype(np.float64), cv2.CV_64F)
+                        out = out + smooth * lam * cv2.Laplacian(L, cv2.CV_64F)[m]
+                    return out
                 v = _cg(AtA, self._AT(ux, uy, al)[m], p[m], iters)
                 p = np.zeros_like(p); p[m] = v
                 if (v >= 0).all():
@@ -116,13 +120,14 @@ class FlowWorker:
     """runs FlowTwin in its own thread on the newest flow grid. submit((fx_px, fy_px, W_px)) ->
     .result = dict(Fz, Fx, Fy, p, alpha, support, t) or None."""
     def __init__(self, gel_w, gel_h, dx=0.8, gain=1.0, min_px=0.05, cal=CAL, outer=1, iters=25,
-                 smooth_in=0.5, smooth_out=0.35):
+                 smooth_in=0.5, smooth_out=0.35, smooth=300.0):
         import threading
         self.args, self.gain, self.min_px, self.cal, self.outer, self.iters = (gel_w, gel_h, dx), gain, min_px, cal, outer, iters
         self.result, self.rate, self.ready, self.err = None, 0.0, False, None
         # steadiness: EMA on the incoming flow (weight of the new frame), a median of the last 3 forces
         # (kills single-frame spikes) and an EMA on the shown forces; ~0.2 s lag at 15 Hz
         self.smooth_in, self.smooth_out = smooth_in, smooth_out
+        self.smooth = smooth      # smoothness prior on the pressure map (round, even map; force -4 % at 1 kg)
         self._fprev, self._hist, self._out, self._contact, self._depth = None, [], None, None, None
         self.idle_px = 0.6        # without the sensor's contact flag, a press must move some dots > 0.6 px
         self._f, self._ev, self._stop = None, threading.Event(), False
@@ -166,7 +171,7 @@ class FlowWorker:
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())
                 continue
             mm = self.args[0] / float(W) * self.gain                # px of the working grid -> mm
-            r = T.solve(fx * mm, fy * mm, outer=self.outer, iters=self.iters)   # ~40 ms (8x faster than 0.5 mm / 80 it)
+            r = T.solve(fx * mm, fy * mm, outer=self.outer, iters=self.iters, smooth=self.smooth)   # ~40 ms (8x faster than 0.5 mm / 80 it)
             r["Fz_raw"] = r["Fz"]
             r["uz"] = T.forward(r["p"])[2]                    # the twin's own gel surface (for the 3-D view)
             if self.cal and r["Fz"] > 0:                       # weight calibration (power law)
