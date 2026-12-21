@@ -115,10 +115,15 @@ class FlowTwin:
 class FlowWorker:
     """runs FlowTwin in its own thread on the newest flow grid. submit((fx_px, fy_px, W_px)) ->
     .result = dict(Fz, Fx, Fy, p, alpha, support, t) or None."""
-    def __init__(self, gel_w, gel_h, dx=0.8, gain=1.0, min_px=0.05, cal=CAL, outer=1, iters=25):
+    def __init__(self, gel_w, gel_h, dx=0.8, gain=1.0, min_px=0.05, cal=CAL, outer=1, iters=25,
+                 smooth_in=0.5, smooth_out=0.35):
         import threading
         self.args, self.gain, self.min_px, self.cal, self.outer, self.iters = (gel_w, gel_h, dx), gain, min_px, cal, outer, iters
         self.result, self.rate, self.ready, self.err = None, 0.0, False, None
+        # steadiness: EMA on the incoming flow (weight of the new frame), a median of the last 3 forces
+        # (kills single-frame spikes) and an EMA on the shown forces; ~0.2 s lag at 15 Hz
+        self.smooth_in, self.smooth_out = smooth_in, smooth_out
+        self._fprev, self._hist, self._out = None, [], None
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -142,7 +147,12 @@ class FlowWorker:
             if f is None:
                 continue
             fx, fy, W = f
+            if self._fprev is not None and self._fprev[0].shape == fx.shape:
+                a_ = self.smooth_in
+                fx = a_ * fx + (1 - a_) * self._fprev[0]; fy = a_ * fy + (1 - a_) * self._fprev[1]
+            self._fprev = (fx, fy)
             if float(np.hypot(fx, fy).max()) < self.min_px:        # nothing above the camera noise
+                self._hist, self._out = [], None
                 self.result = dict(Fz=0.0, Fx=0.0, Fy=0.0, p=None, alpha=np.zeros(2), support=None,
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())
                 continue
@@ -157,6 +167,14 @@ class FlowWorker:
             r["area_mm2"] = float((p > 0.05 * p.max()).sum() * a) if p.max() > 0 else 0.0
             r["centre"] = (float(((p * (xx + .5)).sum() / ps) * T.dx - T.gw / 2),
                            float(((p * (yy + .5)).sum() / ps) * T.dx - T.gh / 2))
+            self._hist = (self._hist + [(r["Fz"], r["Fx"], r["Fy"])])[-3:]
+            med = np.median(np.array(self._hist), axis=0)
+            if self._out is None or med[0] < 0.05:
+                self._out = med
+            else:
+                self._out = self.smooth_out * med + (1 - self.smooth_out) * self._out
+            r["Fz_frame"] = r["Fz"]
+            r["Fz"], r["Fx"], r["Fy"] = (float(v) for v in self._out)
             r["t"] = time.monotonic(); self.result = r
             n += 1
             if time.monotonic() - t0 > 2.0:
