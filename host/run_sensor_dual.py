@@ -274,7 +274,7 @@ class CamPipe(threading.Thread):
                 for e_ in ev_:
                     print(f"[TACTILE] {self.name_}: {e_}")
                 if self.ros is not None:
-                    self.ros.publish(self.name_, f_, ev_, depth_mm, self._shape_grid(res, t_now))
+                    self.ros.publish(self.name_, f_, ev_, depth_mm, self._shape_grid(res, t_now), flow)
                 self._aref_n = getattr(self, "_aref_n", 0) + 1
                 if self.aref is not None and (self._aref_n % 2 == 0 or f_["contact"]):
                     why = self.aref.update(flow, bool(f_["contact"]),
@@ -790,7 +790,7 @@ def _cam_proc(spec, cmd_q, out_q):
                 dcal.load_default()
         topt, aopt = spec["topt"], spec["aopt"]
         ros = (tactile_ros.TactileROS([nm], topt["ns"], topt["img_hz"], node_name=f"tactile_sensor_{nm}",
-                                      udp=topt["udp"], ros=topt["ros"], udp_grid=topt.get("udp_grid", 24)) if topt["on"] else None)
+                                      udp=topt["udp"], ros=topt["ros"], udp_grid=topt.get("udp_grid", 24), udp_flow=topt.get("udp_flow", 0)) if topt["on"] else None)
         slog = _SlogProxy(spec["edges"], out_q)
         dworker = None
         if spec.get("par_depth", True) and cfg.enable_depth:
@@ -1594,7 +1594,7 @@ def main():
     rsf.install_flow_method(flow_method)      # applies to both cameras
     topt = tactile_ros.parse_args(sys.argv[1:])
     ros = (tactile_ros.TactileROS([cm[0] for cm in cams], topt["ns"], topt["img_hz"],
-                                  udp=topt["udp"], ros=topt["ros"], udp_grid=topt.get("udp_grid", 24)) if topt["on"] else None)
+                                  udp=topt["udp"], ros=topt["ros"], udp_grid=topt.get("udp_grid", 24), udp_flow=topt.get("udp_flow", 0)) if topt["on"] else None)
 
     aopt = adaptive_ref.parse_args(sys.argv[1:])
     print(f"[AREF] adaptive referencing {'ON' if aopt['enabled'] else 'OFF'} ('w' = toggle): "

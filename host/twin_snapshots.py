@@ -1,6 +1,7 @@
-"""Run the reverse gel twin on saved GUI snapshots (grasp_logs/snapshot_*_depth_mm.npy).
+"""Run the reverse gel twin on saved twin_gui snapshots: twin_*_flow.npz (raw dot flow, default twin) or
+twin_*_depth_mm.npy (depth twin).
 
-    python3 twin_snapshots.py "grasp_logs/twin_*_depth_mm.npy" [--gel=25x32] [--gain=1.28] [--weights=20,50,100,...]
+    python3 twin_snapshots.py "grasp_logs/twin_*_flow.npz" [--gel=25x32] [--gain=1.28] [--weights=20,50,100,...]
 
 Prints Fz (N), contact area and centre per snapshot. With --weights (grams, same order as the files)
 it also prints the true force (g x 9.81 mN) and the error, and the depth gain that would make the twin
@@ -8,6 +9,7 @@ match the weights on average (re-run with --gain=<that> to check)."""
 import sys, glob, os
 import numpy as np
 import reverse_twin as RT
+import flow_twin as FT
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
@@ -17,12 +19,24 @@ if not files:
 gw, gh = (float(v) for v in opts.get("gel", "25x32").lower().split("x"))
 gain = float(opts.get("gain", RT.DEPTH_GAIN))
 wts = [float(v) for v in opts["weights"].split(",")] if "weights" in opts else None
-T = RT.ReverseTwin(gw, gh, dx=float(opts.get("dx", 0.25)))
+flowmode = all(f.endswith(".npz") for f in files)        # twin_*_flow.npz -> twin from the raw dot flow
+T = FT.FlowTwin(gw, gh, dx=float(opts.get("dx", 0.4))) if flowmode else RT.ReverseTwin(gw, gh, dx=float(opts.get("dx", 0.25)))
+if flowmode and "gain" not in opts:
+    gain = 1.0
 rows = []
-print(f"{'file':40s} {'peak mm':>8s} {'Fz N':>7s} {'area mm2':>9s} {'centre mm':>14s}" + ("   true N   err %" if wts else ""))
+print(f"{'file':40s} {'peak mm':>8s} {'Fz N':>7s} {'area mm2':>9s} {('Fx, Fy N' if flowmode else 'centre mm'):>14s}" + ("   true N   err %" if wts else ""))
 for i, f in enumerate(files):
-    g = np.load(f).astype(float)
-    r = T.solve(g * gain) if g.max() * gain > 0.02 else dict(Fz=0.0, area_mm2=0.0, centre=(0.0, 0.0))
+    if flowmode:
+        z = np.load(f); mm = gw / float(z["w"]) * gain
+        fx, fy = z["fx"] * mm, z["fy"] * mm
+        g = np.hypot(fx, fy)                                  # "peak" column = max dot displacement (mm)
+        r = T.solve(fx, fy) if g.max() > 0.005 else dict(Fz=0.0, p=None)
+        p = r.get("p")
+        r["area_mm2"] = float((p > 0.05 * p.max()).sum() * T.dx ** 2) if p is not None and p.max() > 0 else 0.0
+        r["centre"] = (r.get("Fx", 0.0), r.get("Fy", 0.0))   # (shown as Fx, Fy for the flow twin)
+    else:
+        g = np.load(f).astype(float)
+        r = T.solve(g * gain) if g.max() * gain > 0.02 else dict(Fz=0.0, area_mm2=0.0, centre=(0.0, 0.0))
     line = f"{os.path.basename(f)[:40]:40s} {g.max():8.3f} {r['Fz']:7.2f} {r['area_mm2']:9.1f} {r['centre'][0]:+6.1f},{r['centre'][1]:+6.1f}"
     if wts and i < len(wts):
         Ft = wts[i] * 9.81e-3; rows.append((Ft, r["Fz"]))

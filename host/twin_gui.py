@@ -6,6 +6,8 @@ camera | depth | contact pressure from the gel twin, the twin's normal force (N)
 contact area / centre, and a 10 s force plot.
 
     ./run.sh --script=twin_gui.py --usb=camera4 -- --usb-size=512x384 --usb-fps=40 --dis=full gpu
+    Default: the twin works on the sensor's RAW DOT FLOW (normal + shear force; c1 = 1.37 x datasheet,
+    dots at the skin / Solaris interface). --depth-twin = the older twin on the depth map.
     options (before --): --gel=25x32  --gain=1.28 (depth gain)  --dx=0.4 (twin grid mm)  --demo
                          --floor=0.015 (depth noise floor, mm)  --screenshot=FILE (demo preview, no window)
                          --auto-ref   keep the sensor's automatic re-referencing and its depth cut-offs
@@ -22,8 +24,49 @@ import numpy as np
 import cv2
 import sensor_gui as SG
 import reverse_twin as RT
+import flow_twin as FT
 
 T_SPAN = 10.0
+
+
+class FlowLive(SG.Live):
+    """SG.Live + the raw dot-flow grid (sensor started with --udp-flow): self.flow = (fx_px, fy_px, W_px)"""
+    flow = None
+
+    def _rx_feat(self):
+        import json, socket
+        while not self.stop:
+            try:
+                d, _ = self.fs.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                m = json.loads(d.decode())
+            except ValueError:
+                continue
+            self.f = m
+            self.g = SG.decode_grid(m.get("grid")) if m.get("grid") else (np.zeros((8, 8), np.float32)
+                                                                         if not m.get("contact") else self.g)
+            if m.get("flow"):
+                self.flow = decode_flow(m["flow"])
+            for e in m.get("events") or []:
+                self.events.append(e)
+            self.n_feat = getattr(self, "n_feat", 0) + 1
+            self.new_f = True
+
+
+def decode_flow(fd):
+    """flow grid (--udp-flow) -> (fx, fy, W) in px of the sensor's working grid, or None"""
+    import base64
+    try:
+        r, c = int(fd["n"][0]), int(fd["n"][1]); s = float(fd["s"])
+        fx = np.frombuffer(base64.b64decode(fd["x"]), np.int8).reshape(r, c).astype(np.float32) * s
+        fy = np.frombuffer(base64.b64decode(fd["y"]), np.int8).reshape(r, c).astype(np.float32) * s
+        return fx, fy, int(fd["w"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def prep_depth(S, g):
@@ -48,7 +91,7 @@ def draw(S, W, H):
     cv2.circle(img, (20, 36), 4, SG.GREEN if ok else SG.RED, -1, cv2.LINE_AA)
     SG.text(img, f"{'Connected' if ok else 'No sensor data'}  ·  {S['src']}  ·  gel {S['gw']:.0f} x {S['gh']:.0f} mm"
                  f"  ·  depth gain {tw.gain:.2f}  ·  floor {S['floor']:.3f} mm  ·  auto-ref {S.get('aref', 'off')}"
-                 f"  ·  twin {tw.rate:.0f} Hz", (30, 40), 11, SG.DIM)
+                 f"  ·  twin from {S.get('mode', 'depth')} {tw.rate:.0f} Hz", (30, 40), 11, SG.DIM)
     rec = S.get("rec")
     SG.text(img, ("● Recording " + os.path.basename(rec[2])) if rec else "[s] snapshot   [c] record   [r] zero   [q] quit",
             (W - 16, 30), 12, SG.RED if rec else SG.DIM, "m", "rs")
@@ -87,7 +130,8 @@ def draw(S, W, H):
     fresh = r is not None and time.monotonic() - r["t"] < 1.0
     F = r["Fz"] if fresh else None
     nums = [("NORMAL FORCE (twin)", f"{F:.2f} N" if F is not None else "–"),
-            ("PEAK PRESSURE", f"{1000 * float(r['p'].max()):.0f} kPa" if fresh and r.get("p") is not None else "–"),
+            (("SHEAR FORCE (twin)", f"{r['Fx']:+.2f}, {r['Fy']:+.2f} N" if fresh else "–") if S.get("mode") == "flow" else
+             ("PEAK PRESSURE", f"{1000 * float(r['p'].max()):.0f} kPa" if fresh and r.get("p") is not None else "–")),
             ("CONTACT AREA", f"{r['area_mm2']:.0f} mm²" if fresh else "–"),
             ("CONTACT CENTRE", f"{r['centre'][0]:+.1f}, {r['centre'][1]:+.1f} mm" if fresh and F else "–")]
     cw = (W - 20 - 3 * gap) // 4
@@ -127,11 +171,18 @@ def main():
     if "--auto-ref" not in own:                          # static loads: no automatic re-referencing
         extra = extra + [a for a in ("--no-rebase", "--aref=off", "--depth-min=0.005", "--depth-open=0", "--deadzone=0")
                          if not any(e.startswith(a.split("=")[0]) for e in extra)]
-    src = SG.Demo(gw, gh) if demo else SG.Live(SG.opt(own, "usb", "camera1"), extra)
-    twin = RT.TwinWorker(gw, gh, dx=SG.opt(own, "dx", 0.4, float), gain=SG.opt(own, "gain", RT.DEPTH_GAIN, float))
+    mode = "depth" if (demo or "--depth-twin" in own) else "flow"
+    if mode == "flow" and not any(e.startswith("--udp-flow") for e in extra):
+        extra = extra + ["--udp-flow=48"]                 # the sensor sends its raw dot flow
+    src = SG.Demo(gw, gh) if demo else FlowLive(SG.opt(own, "usb", "camera1"), extra)
+    if mode == "flow":                                   # twin from the raw dot flow (normal + shear force)
+        twin = FT.FlowWorker(gw, gh, dx=SG.opt(own, "dx", 0.5, float), gain=SG.opt(own, "gain", 1.0, float))
+    else:                                                # twin from the sensor's depth map
+        twin = RT.TwinWorker(gw, gh, dx=SG.opt(own, "dx", 0.4, float), gain=SG.opt(own, "gain", RT.DEPTH_GAIN, float))
     S = dict(gw=gw, gh=gh, f={}, g=None, twin=twin, rec=None, floor=SG.opt(own, "floor", 0.015, float), hist=collections.deque(maxlen=2000),
              src="DEMO (synthetic)" if demo else SG.opt(own, "usb", "camera1"))
     S["aref"] = "on" if "--auto-ref" in own else "off"
+    S["mode"] = mode
     W, H = (int(v) for v in SG.opt(own, "size", "1280x800").lower().split("x"))
     logdir = os.path.join(SG.HERE, "grasp_logs")
 
@@ -164,7 +215,11 @@ def main():
             if src.new_f:
                 src.new_f = False; t_feat = now
                 S["f"] = dict(src.f); S["g"] = prep_depth(S, src.g)
-                twin.submit(S["g"])
+                if mode == "flow":
+                    if getattr(src, "flow", None) is not None:
+                        twin.submit(src.flow)
+                else:
+                    twin.submit(S["g"])
             r = twin.result
             if r is not None and r is not last_r:
                 last_r = r; S["hist"].append((r["t"], r["Fz"]))
@@ -188,7 +243,12 @@ def main():
                 cv2.imwrite(base + ".png", draw(S, W, H))
                 if S["g"] is not None:
                     np.save(base + "_depth_mm.npy", S["g"])
+                if getattr(src, "flow", None) is not None:      # raw dot flow (px) + working-grid width
+                    fx_, fy_, w_ = src.flow
+                    np.savez(base + "_flow.npz", fx=fx_, fy=fy_, w=w_)
                 F_ = twin.result["Fz"] if twin.result else float("nan")
+                if S["rec"] is None and mode == "flow" and twin.result:
+                    print(f"[SNAP] shear Fx {twin.result['Fx']:+.3f} Fy {twin.result['Fy']:+.3f} N", flush=True)
                 with open(os.path.join(logdir, "twin_snapshots.csv"), "a") as fh:
                     fh.write(f"{os.path.basename(base)},{F_:.4f},{twin.gain:.3f}\n")
                 S["status"] = f"snapshot {os.path.basename(base)}  ·  twin {F_:.2f} N"

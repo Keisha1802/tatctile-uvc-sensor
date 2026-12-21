@@ -21,7 +21,14 @@ def _lame(c1, kratio=1000.0):
     return K - 2 * mu / 3, mu                         # lambda, mu
 
 
-def _column(k, layers, ne_per_mm=30):
+def _nodez(zs):
+    z = [zs[0]]
+    for a, b in zip(zs[:-1], zs[1:]):
+        z += [(a + b) / 2, b]
+    return z
+
+
+def _column(k, layers, ne_per_mm=30, z_obs=None):
     """1-D quadratic FE column; returns (Czz, Czl, Clz, Cll, Ctt) at wavenumber k (rad/mm)."""
     zs, mats = [0.0], []
     for h, c1 in layers:
@@ -58,19 +65,21 @@ def _column(k, layers, ne_per_mm=30):
     A = K1[np.ix_(free, free)]
     F = np.zeros((2 * nn, 2), complex); F[2 * top + 1, 0] = -1.0; F[2 * top, 1] = 1.0   # pz (downward +), tl
     X = np.linalg.solve(A, F[free]); u = np.zeros((2 * nn, 2), complex); u[free] = X
+    if z_obs is not None:                                  # observe at the node nearest z_obs (e.g. the dot layer)
+        top = int(np.argmin(np.abs(np.array(_nodez(zs)) - z_obs)))
     Wz = -u[2 * top + 1]; Ul = u[2 * top]                  # uz positive INTO the gel (indentation)
-    fr = np.arange(1, nn); f2 = np.zeros(nn, complex); f2[top] = 1.0
+    fr = np.arange(1, nn); f2 = np.zeros(nn, complex); f2[nn - 1] = 1.0
     v = np.zeros(nn, complex); v[fr] = np.linalg.solve(K2[np.ix_(fr, fr)], f2[fr])
     return Wz[0], Wz[1], Ul[0], Ul[1], v[top]
 
 
 class GelLayer:
     """Surface compliance of the layered gel. All lengths mm, tractions MPa (N/mm^2), forces N."""
-    def __init__(self, layers=LAYERS_FIT, kmax=60.0, nk=200, cache=True):
+    def __init__(self, layers=LAYERS_FIT, kmax=60.0, nk=200, cache=True, z_obs=None):
         import os, hashlib
-        self.layers = layers
+        self.layers, self.z_obs = layers, z_obs           # z_obs: observe displacement at this height (mm from base)
         self.kk = np.r_[0.0, np.geomspace(1e-3, kmax, nk)]
-        key = hashlib.md5(repr((layers, kmax, nk)).encode()).hexdigest()[:12]
+        key = hashlib.md5(repr((layers, kmax, nk, z_obs)).encode()).hexdigest()[:12]
         fn = os.path.join(os.path.expanduser("~/.cache"), f"gel_layer_{key}.npy")
         T = None
         if cache and os.path.exists(fn):
@@ -79,7 +88,7 @@ class GelLayer:
             except Exception:
                 T = None
         if T is None:
-            T = np.array([_column(max(k, 1e-6), layers) for k in self.kk])
+            T = np.array([_column(max(k, 1e-6), layers, z_obs=z_obs) for k in self.kk])
             if cache:
                 try:
                     os.makedirs(os.path.dirname(fn), exist_ok=True); np.save(fn, T)

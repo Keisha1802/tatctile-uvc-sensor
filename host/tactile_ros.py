@@ -187,9 +187,10 @@ class TactileROS:
     """One ROS 2 node, one set of topics per camera. Publishing is thread-safe."""
 
     def __init__(self, cameras, ns="/tactile", img_hz=5.0, node_name="tactile_sensor", udp=None, ros=True,
-                 udp_grid=24):
+                 udp_grid=24, udp_flow=0):
         self.ok = False
         self.udp_grid = int(udp_grid or 0)              # UDP: the depth map as a small grid (0 = off)
+        self.udp_flow = int(udp_flow or 0)              # UDP: the raw dot flow as a small grid (0 = off; gel twin)
         self.img_dt = (1.0 / img_hz) if img_hz and img_hz > 0 else None
         self.udp = None
         if udp:
@@ -237,7 +238,7 @@ class TactileROS:
         msg.header.frame_id = f"tactile_{cam}"
         return msg
 
-    def _send_udp(self, cam, f, events, depth_mm=None, grid_mm=None):
+    def _send_udp(self, cam, f, events, depth_mm=None, grid_mm=None, flow=None):
         import json
         msg = {"cam": cam, "t": time.time(), "events": list(events), "src": os.getpid()}
         for k in LABELS:
@@ -250,14 +251,18 @@ class TactileROS:
             g = depth_grid(gsrc, self.udp_grid)
             if g is not None:
                 msg["grid"] = g
+        if self.udp_flow and flow is not None:
+            fg = flow_grid(flow, self.udp_flow)
+            if fg is not None:
+                msg["flow"] = fg
         try:
             self.udp[0].sendto(json.dumps(msg).encode(), self.udp[1])
         except OSError:
             pass                                   # nobody listening / network down: never block the sensor
 
-    def publish(self, cam, f, events, depth_mm=None, grid_mm=None):
+    def publish(self, cam, f, events, depth_mm=None, grid_mm=None, flow=None):
         if self.udp is not None:
-            self._send_udp(cam, f, events, depth_mm, grid_mm)
+            self._send_udp(cam, f, events, depth_mm, grid_mm, flow)
         if not self.ok or cam not in self.pubs:
             return
         M, P = self.M, self.pubs[cam]
@@ -321,10 +326,31 @@ def depth_grid(depth_mm, n=24):
         return None
 
 
+def flow_grid(flow, n=48):
+    """dense flow (HxWx2, px of the working grid) -> {"n": [rows, cols], "w": W, "h": H, "s": px per count,
+    "x": base64 int8, "y": base64 int8}; area-averaged, aspect kept (cols = n)."""
+    import base64
+    try:
+        import cv2
+        f = np.nan_to_num(np.asarray(flow, dtype=np.float32))
+        if f.ndim != 3 or f.shape[2] < 2:
+            return None
+        h, w = f.shape[:2]
+        cols = int(n); rows = max(4, min(2 * cols, int(round(cols * h / max(1, w)))))
+        g = cv2.resize(f[..., :2], (cols, rows), interpolation=cv2.INTER_AREA)
+        s = max(float(np.abs(g).max()), 1e-3) / 127.0
+        q = np.clip(np.round(g / s), -127, 127).astype(np.int8)
+        return {"n": [rows, cols], "w": w, "h": h, "s": round(s, 6),
+                "x": base64.b64encode(q[..., 0].tobytes()).decode("ascii"),
+                "y": base64.b64encode(q[..., 1].tobytes()).decode("ascii")}
+    except Exception:
+        return None
+
+
 def parse_args(argv):
     """Common options for both scripts -> dict."""
     o = dict(on=False, ros=False, udp=None, gel_mm=None, force_gain=None, slip_thr=None, img_hz=5.0, ns="/tactile",
-             udp_grid=24)
+             udp_grid=24, udp_flow=0)
     for a in argv:
         al = a.lower()
         if al in ("ros", "--ros"):
@@ -346,6 +372,8 @@ def parse_args(argv):
             o["ns"] = a.split("=", 1)[1]
         elif al.startswith("--udp-grid="):
             o["udp_grid"] = int(al.split("=", 1)[1])
+        elif al.startswith("--udp-flow="):
+            o["udp_flow"] = int(al.split("=", 1)[1])
     return o
 
 
