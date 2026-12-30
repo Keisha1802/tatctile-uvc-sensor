@@ -8,9 +8,10 @@ and the force over the last 10 s. sensor_gui.py itself is not changed; this scri
 
 The twin works on the sensor's RAW DOT FLOW with a gel model checked against FEBio (flow_twin.py). The picture shows
 the 18 x 24 mm pattern area, so the twin uses that size, not the 25 x 32 mm gel (--twin-win=18x24).
-Force = a * Fz^b (flow_twin.CALS): one calibration for every shape, from a square, a star and a cylinder on weights
-(camera4, 30 Dec 2026, 100 g - 1 kg): mean error ~10 %, worst ~25 %. Another sensor or gel: calibrate again.
-Options before --:  --cal=a,b (or --cal=none)   --twin-dx=0.6 (model grid, mm)   --auto-ref (keep the sensor's
+Force = a * Fz^b * area^c (flow_twin.CALS): one calibration for every shape, from a square, star, cylinder, half round
+and pentagon on weights (camera4, 30 Dec 2026, 100 g - 1 kg): mean error ~8 %, a new shape ~10 %. Another sensor or
+gel: calibrate again.
+Options before --:  --cal=a,b[,c] (or --cal=none)   --twin-dx=0.6 (model grid, mm)   --auto-ref (keep the sensor's
 automatic re-referencing; default here OFF so a static load stays until Zero / r)
 The sensor runs with ALL its usual filters (flow deadzone, depth gate, speck filter), so every tile looks as
 always; with --udp-flow=48 it also sends its flow from BEFORE the deadzone, which is what the twin uses.

@@ -12,9 +12,11 @@ C1_SCALE = 1.37          # fine-mesh FEBio + MTS (21 Dec 2026): c1 = 1.37 x data
 WINDOW = (18.0, 24.0)
 # force calibration F = a * Fz_twin ** b (b < 1: the real flow grows faster than the linear gel model).
 #  25 x 32: fitted on weights (camera4, 7 mm cylinder, 100 g - 1 kg, two runs, 21 Dec 2026): mean error 9 %, max 17 %
-#  18 x 24: camera4, 30 Dec 2026, one calibration for a square, a star and a cylinder, 100 g - 1 kg, 37 presses: mean
-#           error 11 %; a shape left out of the fit: 14 %
-CALS = {(25.0, 32.0): (1.480, 0.600), (18.0, 24.0): (0.818, 0.942)}
+#  18 x 24: camera4, 30 Dec 2026, one calibration for every shape: F = a * Fz_twin ** b * area ** c (area = contact area
+#           in mm2): a flat face moves the dots more per N than a small round tip. Square, star, cylinder, half round and
+#           pentagon, 100 g - 1 kg, 60 snapshots: mean error 8 %; a shape left out of the fit: 10 %
+CALS = {(25.0, 32.0): (1.480, 0.600), (18.0, 24.0): (2.637, 1.000, -0.306)}
+AREA_LIM = (12.0, 110.0)                               # mm2, the areas the correction was checked on, roughly
 CAL_RANGE = (1.0, 10.0)                                # N, the loads the calibration covers
 
 
@@ -23,16 +25,19 @@ def cal_for(gw, gh):
     k = (float(gw), float(gh))
     if k in CALS:
         return CALS[k]
-    a, b = CALS[WINDOW]
-    return a * (WINDOW[0] * WINDOW[1] / (k[0] * k[1])) ** b, b
+    a, b, c = CALS[WINDOW]
+    q = WINDOW[0] * WINDOW[1] / (k[0] * k[1])
+    return a * q ** (b + c), b, c
 
 
-def calibrated(Fz, cal, toe=0.23):
+def calibrated(Fz, cal, area=None, toe=0.23):
     """twin force -> N. Below toe (the lightest press of the calibration) a straight line to 0: the power law alone is
     very steep there and turns leftovers of a few hundredths of a px into 1 - 2 N"""
     if not cal or Fz <= 0:
         return max(Fz, 0.0)
-    a, b = cal
+    a, b = cal[:2]
+    if len(cal) > 2 and area:
+        a *= float(np.clip(area, *AREA_LIM)) ** cal[2]
     return a * Fz ** b if Fz >= toe else a * toe ** b * Fz / toe
 
 
@@ -229,12 +234,12 @@ class FlowWorker:
             r = T.solve(fx * mm, fy * mm, outer=self.outer, iters=self.iters, smooth=self.smooth)   # ~40 ms (8x faster than 0.5 mm / 80 it)
             r["Fz_raw"] = r["Fz"]
             r["uz"] = T.forward(r["p"])[2]                    # the twin's own gel surface (for the 3-D view)
-            if self.cal and r["Fz"] > 0:                       # weight calibration (power law)
-                k = calibrated(r["Fz"], self.cal) / r["Fz"]
-                r["Fz"], r["Fx"], r["Fy"] = r["Fz"] * k, r["Fx"] * k, r["Fy"] * k
             p = r["p"]; a = T.dx ** 2; ps = max(float(p.sum()), 1e-12)
-            yy, xx = np.mgrid[0:T.ny, 0:T.nx]
             r["area_mm2"] = contact_area(p, T.dx)
+            if self.cal and r["Fz"] > 0:                       # weight calibration
+                k = calibrated(r["Fz"], self.cal, r["area_mm2"]) / r["Fz"]
+                r["Fz"], r["Fx"], r["Fy"] = r["Fz"] * k, r["Fx"] * k, r["Fy"] * k
+            yy, xx = np.mgrid[0:T.ny, 0:T.nx]
             r["centre"] = (float(((p * (xx + .5)).sum() / ps) * T.dx - T.gw / 2),
                            float(((p * (yy + .5)).sum() / ps) * T.dx - T.gh / 2))
             self._hist = (self._hist + [(r["Fz"], r["Fx"], r["Fy"])])[-3:]
