@@ -26,6 +26,15 @@ def cal_for(gw, gh):
     return a * (WINDOW[0] * WINDOW[1] / (k[0] * k[1])) ** b, b
 
 
+def calibrated(Fz, cal, toe=0.23):
+    """twin force -> N. Below toe (the lightest press of the calibration) a straight line to 0: the power law alone is
+    very steep there and turns leftovers of a few hundredths of a px into 1 - 2 N"""
+    if not cal or Fz <= 0:
+        return max(Fz, 0.0)
+    a, b = cal
+    return a * Fz ** b if Fz >= toe else a * toe ** b * Fz / toe
+
+
 def no_drift(fx, fy):
     """flow minus the whole-gel shift seen on a ring near the window edge"""
     R, C = fx.shape; ring = np.zeros((R, C), bool); ring[2:6, 2:-2] = ring[-6:-2, 2:-2] = True
@@ -161,6 +170,9 @@ class FlowWorker:
         self.smooth_in, self.smooth_out = smooth_in, smooth_out
         self.smooth = smooth      # smoothness prior on the pressure map (round, even map; force -4 % at 1 kg)
         self._fprev, self._hist, self._out, self._contact, self._depth, self._p = None, [], None, None, None, None
+        # contact gate: no contact for hold_s -> 0 N. The flow left just before a touch (the gel relaxes for seconds after
+        # a press) is the zero of that touch: the quietest frame of the last 1.5 s
+        self.hold_s, self._quiet, self._base, self._t_contact = 0.2, [], None, -1e9
         self.idle_px = 0.6        # without the sensor's contact flag, a press must move some dots > 0.6 px
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
@@ -190,12 +202,25 @@ class FlowWorker:
             fx, fy, W = f
             # drift / creep removal: the whole-gel shift seen on a ring near the window edge (no contact there)
             fx, fy = no_drift(fx, fy)
+            c, now = self._contact, time.monotonic()
+            if c is False:
+                self._quiet = [q for q in self._quiet if now - q[0] < 1.5] + [(now, float(np.hypot(fx, fy).max()), fx, fy)]
+                if now - self._t_contact < self.hold_s:         # a dropout of the flag: keep the last result
+                    continue
+                self._base = self._fprev = None
+            elif c:
+                self._t_contact = now
+                if self._base is None:
+                    q = min(self._quiet, key=lambda v: v[1]) if self._quiet else None
+                    self._base = (q[2], q[3]) if q is not None and q[2].shape == fx.shape else (0 * fx, 0 * fy)
+                    self._quiet = []
+                fx, fy = fx - self._base[0], fy - self._base[1]
             if self._fprev is not None and self._fprev[0].shape == fx.shape:
                 a_ = self.smooth_in
                 fx = a_ * fx + (1 - a_) * self._fprev[0]; fy = a_ * fy + (1 - a_) * self._fprev[1]
             self._fprev = (fx, fy)
             mx = float(np.hypot(fx, fy).max())
-            if mx < self.min_px or (self._contact is False and mx < self.idle_px):   # noise / release leftovers
+            if mx < self.min_px or c is False or (c is None and mx < self.idle_px):   # noise / release leftovers
                 self._hist, self._out, self._p = [], None, None
                 self.result = dict(Fz=0.0, Fx=0.0, Fy=0.0, p=None, alpha=np.zeros(2), support=None,
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())
@@ -205,7 +230,7 @@ class FlowWorker:
             r["Fz_raw"] = r["Fz"]
             r["uz"] = T.forward(r["p"])[2]                    # the twin's own gel surface (for the 3-D view)
             if self.cal and r["Fz"] > 0:                       # weight calibration (power law)
-                k = self.cal[0] * r["Fz"] ** self.cal[1] / r["Fz"]
+                k = calibrated(r["Fz"], self.cal) / r["Fz"]
                 r["Fz"], r["Fx"], r["Fy"] = r["Fz"] * k, r["Fx"] * k, r["Fy"] * k
             p = r["p"]; a = T.dx ** 2; ps = max(float(p.sum()), 1e-12)
             yy, xx = np.mgrid[0:T.ny, 0:T.nx]
