@@ -7,10 +7,41 @@ from gel_layer import GelLayer, LAYERS_DATASHEET
 from reverse_twin import _cg
 
 C1_SCALE = 1.37          # fine-mesh FEBio + MTS (21 Dec 2026): c1 = 1.37 x datasheet
-# force calibration F = a * Fz_twin ** b, fitted on weights (camera4, 7 mm cylinder, 100 g - 1 kg, two runs,
-# 21 Dec 2026): mean error 9 %, max 17 % over 1-10 N; cross-check (fit on one run, test on the other) 11-12 %.
-# b < 1: the real sensor's flow grows faster than the linear gel model at high loads.
-CAL = (1.480, 0.600)
+# WINDOW: the working picture (240 x 320 px) shows the 18 x 24 mm pattern area, not the whole 25 x 32 mm gel. With
+# 25 x 32 every length was ~1.4 x too long (a 7 mm cylinder came out 13.5 mm wide; with 18 x 24: 7.6 mm at 1 kg).
+WINDOW = (18.0, 24.0)
+# force calibration F = a * Fz_twin ** b (b < 1: the real flow grows faster than the linear gel model).
+#  25 x 32: fitted on weights (camera4, 7 mm cylinder, 100 g - 1 kg, two runs, 21 Dec 2026): mean error 9 %, max 17 %
+#  18 x 24: CARRIED OVER from that calibration on six saved presses, not yet checked on weights: do that before use
+CALS = {(25.0, 32.0): (1.480, 0.600), (18.0, 24.0): (2.506, 0.631)}
+CAL_RANGE = (1.0, 10.0)                                # N, the loads the calibration covers
+
+
+def cal_for(gw, gh):
+    """calibration of this window; another size: scaled from 18 x 24 (twin force grows with the window area)"""
+    k = (float(gw), float(gh))
+    if k in CALS:
+        return CALS[k]
+    a, b = CALS[WINDOW]
+    return a * (WINDOW[0] * WINDOW[1] / (k[0] * k[1])) ** b, b
+
+
+def no_drift(fx, fy):
+    """flow minus the whole-gel shift seen on a ring near the window edge"""
+    R, C = fx.shape; ring = np.zeros((R, C), bool); ring[2:6, 2:-2] = ring[-6:-2, 2:-2] = True
+    ring[2:-2, 2:6] = ring[2:-2, -6:-2] = True
+    return fx - float(np.median(fx[ring])), fy - float(np.median(fy[ring]))
+
+
+def contact_area(p, dx, rel=0.35, up=4):
+    """contact area (mm2) of a pressure map: where p > rel x peak. The map is a little blurred, so its foot is wider
+    than the contact; rel = 0.35 gives the true area within ~30 % for cylinders, bars and squares (simulated presses)"""
+    import cv2
+    p = np.asarray(p, np.float32)
+    if p.max() <= 0:
+        return 0.0
+    P = cv2.resize(p, None, fx=up, fy=up, interpolation=cv2.INTER_CUBIC)
+    return float((P > rel * P.max()).sum() * (dx / up) ** 2)
 
 
 class FlowTwin:
@@ -119,16 +150,17 @@ class FlowTwin:
 class FlowWorker:
     """runs FlowTwin in its own thread on the newest flow grid. submit((fx_px, fy_px, W_px)) ->
     .result = dict(Fz, Fx, Fy, p, alpha, support, t) or None."""
-    def __init__(self, gel_w, gel_h, dx=0.8, gain=1.0, min_px=0.05, cal=CAL, outer=1, iters=25,
+    def __init__(self, gel_w, gel_h, dx=0.6, gain=1.0, min_px=0.05, cal="auto", outer=2, iters=25,
                  smooth_in=0.5, smooth_out=0.35, smooth=300.0):
         import threading
+        cal = cal_for(gel_w, gel_h) if cal == "auto" else cal
         self.args, self.gain, self.min_px, self.cal, self.outer, self.iters = (gel_w, gel_h, dx), gain, min_px, cal, outer, iters
         self.result, self.rate, self.ready, self.err = None, 0.0, False, None
         # steadiness: EMA on the incoming flow (weight of the new frame), a median of the last 3 forces
         # (kills single-frame spikes) and an EMA on the shown forces; ~0.2 s lag at 15 Hz
         self.smooth_in, self.smooth_out = smooth_in, smooth_out
         self.smooth = smooth      # smoothness prior on the pressure map (round, even map; force -4 % at 1 kg)
-        self._fprev, self._hist, self._out, self._contact, self._depth = None, [], None, None, None
+        self._fprev, self._hist, self._out, self._contact, self._depth, self._p = None, [], None, None, None, None
         self.idle_px = 0.6        # without the sensor's contact flag, a press must move some dots > 0.6 px
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
@@ -157,16 +189,14 @@ class FlowWorker:
                 continue
             fx, fy, W = f
             # drift / creep removal: the whole-gel shift seen on a ring near the window edge (no contact there)
-            R, C = fx.shape; ring = np.zeros((R, C), bool); ring[2:6, 2:-2] = ring[-6:-2, 2:-2] = True
-            ring[2:-2, 2:6] = ring[2:-2, -6:-2] = True
-            fx = fx - float(np.median(fx[ring])); fy = fy - float(np.median(fy[ring]))
+            fx, fy = no_drift(fx, fy)
             if self._fprev is not None and self._fprev[0].shape == fx.shape:
                 a_ = self.smooth_in
                 fx = a_ * fx + (1 - a_) * self._fprev[0]; fy = a_ * fy + (1 - a_) * self._fprev[1]
             self._fprev = (fx, fy)
             mx = float(np.hypot(fx, fy).max())
             if mx < self.min_px or (self._contact is False and mx < self.idle_px):   # noise / release leftovers
-                self._hist, self._out = [], None
+                self._hist, self._out, self._p = [], None, None
                 self.result = dict(Fz=0.0, Fx=0.0, Fy=0.0, p=None, alpha=np.zeros(2), support=None,
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())
                 continue
@@ -179,7 +209,7 @@ class FlowWorker:
                 r["Fz"], r["Fx"], r["Fy"] = r["Fz"] * k, r["Fx"] * k, r["Fy"] * k
             p = r["p"]; a = T.dx ** 2; ps = max(float(p.sum()), 1e-12)
             yy, xx = np.mgrid[0:T.ny, 0:T.nx]
-            r["area_mm2"] = float((p > 0.05 * p.max()).sum() * a) if p.max() > 0 else 0.0
+            r["area_mm2"] = contact_area(p, T.dx)
             r["centre"] = (float(((p * (xx + .5)).sum() / ps) * T.dx - T.gw / 2),
                            float(((p * (yy + .5)).sum() / ps) * T.dx - T.gh / 2))
             self._hist = (self._hist + [(r["Fz"], r["Fx"], r["Fy"])])[-3:]
@@ -190,6 +220,11 @@ class FlowWorker:
                 self._out = self.smooth_out * med + (1 - self.smooth_out) * self._out
             r["Fz_frame"] = r["Fz"]
             r["Fz"], r["Fx"], r["Fy"] = (float(v) for v in self._out)
+            # the shown map: half of the last one kept (no flicker), and its total = the force shown
+            if p.sum() > 0:
+                sh_ = p / (p.sum() * a)
+                self._p = sh_ if self._p is None else 0.5 * sh_ + 0.5 * self._p
+                r["p"] = self._p * (r["Fz"] / (self._p.sum() * a))
             d = self._depth
             if d is not None and float(np.max(d)) > 0.02 and r["Fz"] > 0:
                 try:                                       # pressure MAP from the depth shape, total = twin force
@@ -233,7 +268,7 @@ def _proc_main(conn, args, kw, max_hz):
             last, t_send = r, now
             msg = dict(ready=w.ready, err=w.err, rate=w.rate)
             if r is not None:
-                msg.update({k: r.get(k) for k in ("Fz", "Fx", "Fy")})
+                msg.update({k: r.get(k) for k in ("Fz", "Fx", "Fy", "area_mm2", "centre")})
                 for k in ("p", "uz"):
                     v = r.get(k)
                     msg[k] = None if v is None else np.asarray(v, np.float32)
@@ -270,7 +305,8 @@ class FlowProc:
                 return
             self.ready, self.err, self.rate = m["ready"], m["err"], m["rate"]
             if "Fz" in m:
-                self.result = dict(Fz=m["Fz"], Fx=m["Fx"], Fy=m["Fy"], p=m["p"], uz=m["uz"], t=time.monotonic())
+                self.result = dict(Fz=m["Fz"], Fx=m["Fx"], Fy=m["Fy"], p=m["p"], uz=m["uz"],
+                                   area_mm2=m["area_mm2"], centre=m["centre"], t=time.monotonic())
 
     def submit(self, f, contact=None, depth=None):
         try:

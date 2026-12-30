@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """ChromaSense + gel twin: your usual one-sensor GUI (sensor_gui's own layout, depth tile and 3-D view, unchanged),
-with the reverse gel twin on top: a TWIN panel in the 3-D view shows the contact pressure map and the normal and
-shear force in N. sensor_gui.py itself is not changed; this script reuses it.
+with the gel twin beside the 3-D view: contact pressure map, normal force, contact area, the model's own gel surface
+and the force over the last 10 s. sensor_gui.py itself is not changed; this script reuses it.
 
     ./run.sh --script=twin_gui.py --usb=camera4 --force-cal=calib_force_mts.json --shear-k=0.025 -- \
              --usb-size=512x384 --usb-fps=40 --dis=full gpu
 
-The twin works on the sensor's RAW DOT FLOW (flow_twin.py: c1 = 1.37 x datasheet, dots at the skin / Solaris
-interface), calibrated on weights: F = a * Fz^b (flow_twin.CAL, mean ~10 %, max ~20 % over 1-10 N on camera4).
-Options before --:  --cal=a,b (or --cal=none)   --twin-dx=0.8 (model grid, mm)   --auto-ref (keep the sensor's
+The twin works on the sensor's RAW DOT FLOW with a gel model checked against FEBio (flow_twin.py). The picture shows
+the 18 x 24 mm pattern area, so the twin uses that size, not the 25 x 32 mm gel (--twin-win=18x24).
+Force = a * Fz^b (flow_twin.CALS). The 18 x 24 values are carried over from the 25 x 32 calibration of 21 Dec 2026:
+check them on weights. The old behaviour: --twin-win=25x32.
+Options before --:  --cal=a,b (or --cal=none)   --twin-dx=0.6 (model grid, mm)   --auto-ref (keep the sensor's
 automatic re-referencing; default here OFF so a static load stays until Zero / r)
 The sensor runs with ALL its usual filters (flow deadzone, depth gate, speck filter), so every tile looks as
-always; with --udp-flow=48 it also sends its flow from BEFORE the deadzone, which is what the twin uses (light
-touches are kept for the twin only).
+always; with --udp-flow=48 it also sends its flow from BEFORE the deadzone, which is what the twin uses.
 Snapshot button: also saves the flow (snapshot_*_flow.npz) and prints the twin force; then
     python3 twin_snapshots.py "grasp_logs/snapshot_*_flow.npz" --weights=100,200,...
 """
@@ -83,91 +84,190 @@ class TwinAnalysis(SG.Analysis):
         return A
 
 
-def _smooth_up(a, w, h, sigma=2.5):
+def _up(a, w, h, sigma):
+    """the coarse model map -> a smooth picture"""
     a = cv2.resize(np.asarray(a, np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
     return cv2.GaussianBlur(np.clip(a, 0, None), (0, 0), sigma)
 
 
-TWIN_VIEW = dict(yaw=-28.0, pitch=50.0, zoom=0.9, ex=1.8, mesh=False)
+TWIN_VIEW = dict(yaw=-28.0, pitch=48.0, zoom=0.66, ex=1.8, mesh=False)
+MIN_N = 0.2                                            # below ~20 g: shown as no contact (noise / leftovers)
+WIN_MM = FT.WINDOW                                     # the area the picture shows (--twin-win)
+FULL_SCALE = 12.0                                      # N, right end of the force bar
+HIST = []                                              # (time, N) of the last 10 s
+_JET = cv2.applyColorMap(np.arange(256, dtype=np.uint8).reshape(-1, 1), cv2.COLORMAP_JET)
 
 
-def twin_panel(img, S, x1, y0):
-    """GEL TWIN panel (top-right of the 3-D view): the twin's own gel surface in 3-D (coloured like sensor_gui's
-    3-D view), its contact pressure map and the normal / shear force"""
+def _pressure_tile(p, r, w, h):
+    """pressure map with outline, contact centre, sideways-force arrow and a 5 mm scale"""
+    k = w / WIN_MM[0]                                  # px per mm
+    im = np.full((h, w, 3), (128, 0, 0), np.uint8)
+    if p is not None:
+        # drawn at twice the size, then reduced: clean edges
+        W2, H2 = 2 * w, 2 * h
+        pm = _up(p, W2, H2, 0.45 * k)
+        pk = max(float(pm.max()), 1e-9)
+        big = cv2.applyColorMap(np.clip(255 * pm / pk, 0, 255).astype(np.uint8), cv2.COLORMAP_JET)
+        cs, _ = cv2.findContours((pm > 0.35 * pk).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cv2.drawContours(big, cs, -1, (255, 255, 255), 3, cv2.LINE_AA)
+        cx, cy = (r["centre"][0] + WIN_MM[0] / 2) * 2 * k, (r["centre"][1] + WIN_MM[1] / 2) * 2 * k
+        c = (int(cx), int(cy))
+        cv2.circle(big, c, 6, (255, 255, 255), -1, cv2.LINE_AA)
+        n = float(np.hypot(r["Fx"], r["Fy"]))
+        if n > max(0.15, 0.04 * r["Fz"]):              # arrow: 4 mm at 1 N, at most 7 mm
+            L = min(7.0, 4.0 * n) * 2 * k / n
+            cv2.arrowedLine(big, c, (int(cx + r["Fx"] * L), int(cy + r["Fy"] * L)), (255, 255, 255), 4, cv2.LINE_AA,
+                            tipLength=0.28)
+        im = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
+    y, x = h - 12, 10
+    cv2.line(im, (x, y), (x + int(round(5 * k)), y), (255, 255, 255), 2, cv2.LINE_AA)
+    SG.text(im, "5 mm", (x, y - 6), 10, (255, 255, 255), "m")
+    return SG.flush(im)
+
+
+def _trace(img, x, y, w, h):
+    """the twin force over the last 10 s"""
+    now = time.monotonic()
+    pts = [(t, v) for t, v in HIST if now - t <= 10.0]
+    top = max([v for _, v in pts] + [2.0]) * 1.15
+    SG.rrect(img, (x, y), (x + w, y + h), SG.PANEL2, 4)
+    step = next(s_ for s_ in (1, 2, 5, 10, 20, 50, 100) if top / s_ <= 4)
+    for v in np.arange(step, top, step):
+        yy = int(y + h - 2 - (h - 4) * v / top)
+        cv2.line(img, (x + 24, yy), (x + w - 4, yy), SG.GRID, 1)
+        SG.text(img, f"{v:g}", (x + 18, yy + 4), 10, SG.FAINT, "r", "rs")
+    if len(pts) > 1:
+        x0, ww = x + 24, w - 28
+        P = np.array([[x0 + ww - ww * (now - t) / 10.0, y + h - 2 - (h - 4) * v / top] for t, v in pts], np.float32)
+        P = np.round(P * 8).astype(np.int32)
+        cv2.polylines(img, [P], False, SG.TEAL, 2, cv2.LINE_AA, shift=3)
+
+
+def twin_card(w, h):
+    """GEL TWIN card: pressure map and force, below it the model's gel surface and the last 10 s"""
     r = None if TWIN is None else TWIN.result
     fresh = r is not None and time.monotonic() - r["t"] < 1.0
-    h3, w3 = 190, 230                                      # 3-D twin surface
-    ih = h3; iw = int(ih * S["gw"] / S["gh"])              # pressure map
-    pw = 12 + w3 + 10 + iw + 14 + 124
-    x0 = x1 - pw
-    SG.rrect(img, (x0, y0), (x1, y0 + ih + 52), SG.PANEL, 8)
-    SG.rrect(img, (x0, y0), (x1, y0 + ih + 52), SG.BORDER, 8, fill=False)
-    SG.text(img, "GEL TWIN  ·  model from the dot flow", (x0 + 12, y0 + 20), 11, SG.DIM, "b")
-    by = y0 + 30
-    bx3, bxp = x0 + 12, x0 + 12 + w3 + 10
-    p = r.get("p") if fresh else None
-    if fresh and r["Fz"] < 0.2:                            # below ~20 g: treat as no contact (noise / leftovers)
+    p = r.get("p") if fresh and r["Fz"] >= MIN_N else None
+    if p is not None and float(p.max()) <= 0:
         p = None
-    if p is not None and float(p.max()) > 0:
-        uz = r.get("uz")
-        g = _smooth_up(uz if uz is not None else p, 64, int(64 * S["gh"] / S["gw"]), 1.2)
-        k = S.get("_twin_surf_key")
-        if k is None or k[0] is not r:                     # redraw the 3-D only when the twin result is new
-            si = SG.surface3d(g, w3, h3, TWIN_VIEW, S["gw"], S["gh"])
-            S["_twin_surf_key"] = (r, si)
-        img[by:by + h3, bx3:bx3 + w3] = S["_twin_surf_key"][1]
-        pm = _smooth_up(p, iw, ih, 3.0)
-        im = cv2.applyColorMap(np.clip(255 * pm / max(float(pm.max()), 1e-9), 0, 255).astype(np.uint8),
-                               cv2.COLORMAP_JET)
-        bg = pm < 0.04 * pm.max()
-        im[bg] = (128, 0, 0)
-        cs, _ = cv2.findContours((~bg).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        cv2.drawContours(im, cs, -1, (255, 255, 255), 1, cv2.LINE_AA)
-        img[by:by + ih, bxp:bxp + iw] = im
-        sub = f"peak {1000 * float(p.max()):.0f} kPa"
+    img = np.full((h, w, 3), SG.PANEL, np.uint8)
+    SG.panel(img, 0, 0, w - 1, h - 1, "GEL TWIN")
+    if TWIN is None or TWIN.err:
+        st, col = (TWIN.err if TWIN else "off"), SG.RED
+    elif not TWIN.ready:
+        st, col = "starting ...", SG.DIM
+    elif not fresh:
+        st, col = "waiting for the dot flow", SG.DIM
     else:
-        cv2.rectangle(img, (bx3, by), (bx3 + w3, by + h3), SG.PANEL2, -1)
-        cv2.rectangle(img, (bxp, by), (bxp + iw, by + ih), (128, 0, 0), -1)
-        sub = (TWIN.err if TWIN is not None and TWIN.err else
-               "starting ..." if TWIN is not None and not TWIN.ready else "no contact")
-    SG.text(img, "3-D", (bx3 + 6, by + 16), 10, SG.FAINT)
-    SG.text(img, "pressure", (bxp + 4, by + ih + 14), 10, SG.FAINT)
-    tx = bxp + iw + 14
-    SG.text(img, "normal force", (tx, by + 16), 11, SG.DIM)
-    SG.text(img, f"{r['Fz']:.2f} N" if fresh and p is not None else "0.00 N" if fresh else "-", (tx, by + 48), 26,
-            SG.TXT, "b")
-    SG.text(img, "shear x, y", (tx, by + 84), 11, SG.DIM)
-    SG.text(img, f"{r['Fx']:+.1f}, {r['Fy']:+.1f} N" if fresh and p is not None else "-", (tx, by + 106), 14, SG.TXT,
-            "m")
-    SG.text(img, sub, (tx, by + 140), 11, SG.DIM)
-    SG.text(img, f"{TWIN.rate:.0f} Hz" if TWIN is not None and TWIN.rate else "", (tx, by + 160), 11, SG.FAINT)
+        st, col = f"live  {TWIN.rate:.0f} Hz" if TWIN.rate else "live", SG.GREEN
+    SG.text(img, st, (w - 12, 20), 11, col, "m", "rs")
+    low = 150 if h >= 440 else 0                       # room for the second row
+    mh = h - 32 - 12 - (low + 26 if low else 0)
+    mw = int(mh * WIN_MM[0] / WIN_MM[1])
+    if mw > w * 0.56:
+        mw = int(w * 0.56); mh = int(mw * WIN_MM[1] / WIN_MM[0])
+    x, y = 12, 32
+    img[y:y + mh, x:x + mw] = _pressure_tile(p, r, mw, mh)
+    # colour scale
+    bx = x + mw + 8
+    img[y:y + mh, bx:bx + 8] = cv2.resize(_JET[::-1], (8, mh), interpolation=cv2.INTER_LINEAR)
+    SG.text(img, f"{1000 * float(p.max()):.0f} kPa" if p is not None else "kPa", (bx + 14, y + 9), 10, SG.DIM)
+    SG.text(img, "0", (bx + 14, y + mh), 10, SG.DIM)
+    # numbers
+    tx, tw = bx + 26, w - bx - 38
+    yy = y + 40
+    f = r["Fz"] if p is not None else 0.0
+    SG.text(img, "Normal force", (tx, yy), 12, SG.DIM)
+    SG.text(img, f"{f:.2f} N" if fresh else "-", (tx, yy + 34), 30, SG.TXT, "b")
+    lo, hi = FT.CAL_RANGE
+    SG.bar(img, tx, yy + 46, tw, f / FULL_SCALE, SG.TEAL if f <= hi else SG.ORANGE, h=7)
+    for v in (lo, hi):                                 # the calibrated range
+        xx = int(tx + tw * v / FULL_SCALE)
+        cv2.line(img, (xx, yy + 56), (xx, yy + 61), SG.FAINT, 1)
+        SG.text(img, f"{v:g}", (xx, yy + 73), 10, SG.FAINT, "r", "ms")
+    note = "" if p is None else "light press: rough value" if f < lo else "above the calibrated range" if f > hi else ""
+    SG.text(img, note, (tx, yy + 91), 11, SG.ORANGE, "m")
+    yy += 122
+    a = r.get("area_mm2") or 0.0 if p is not None else 0.0
+    SG.text(img, "Contact area", (tx, yy), 12, SG.DIM)
+    SG.text(img, f"{a:.0f} mm²" if a else "-", (tx, yy + 21), 18, SG.TXT, "b")
+    if a:
+        SG.text(img, f"as a circle: {2 * np.sqrt(a / np.pi):.1f} mm", (tx, yy + 38), 11, SG.DIM)
+    if yy + 106 < h - 4:
+        yy += 66
+        SG.text(img, "Sideways x, y", (tx, yy), 12, SG.DIM)
+        SG.text(img, f"{r['Fx']:+.1f}, {r['Fy']:+.1f} N" if p is not None else "-", (tx, yy + 21), 18, SG.TXT, "b")
+        SG.text(img, "not calibrated", (tx, yy + 38), 11, SG.FAINT)
+    if low:
+        y2 = y + mh + 26; h2 = h - y2 - 12; w3 = int((w - 34) * 0.5)
+        cv2.line(img, (12, y + mh + 7), (w - 13, y + mh + 7), SG.LINE, 1)
+        SG.text(img, "Gel surface (model)", (12, y2 - 4), 11, SG.DIM)
+        SG.text(img, "Force, last 10 s (N)", (12 + w3 + 10, y2 - 4), 11, SG.DIM)
+        uz = r.get("uz") if p is not None else None
+        g = np.zeros((32, 24), np.float32) if uz is None else _up(uz, 48, int(48 * WIN_MM[1] / WIN_MM[0]), 1.0)
+        si = SG.flush(SG.surface3d(g, w3 + 150, h2, TWIN_VIEW, *WIN_MM))
+        k = int(0.47 * (w3 + 150) - 0.5 * w3)              # the middle part: without the axis arrows
+        img[y2:y2 + h2, 12:12 + w3] = si[:, k:k + w3]
+        _trace(img, 12 + w3 + 10, y2 + 2, w - 12 - (12 + w3 + 10), h2 - 2)
+    return SG.flush(img)
+
+
+def split_view(S):
+    """sensor_gui's 3-D view drawn narrower, so the twin card stands next to it and covers nothing"""
+    x0, y0, x1, y1 = S["surf_box"]
+    w, h = x1 - x0, y1 - y0 - 6
+    cw = min(int(w * 0.5), 450)
+    if S.get("surf_img") is None or S["surf_img"].shape[:2] != (h, w):
+        full = np.full((h, w, 3), SG.PANEL, np.uint8)
+        full[:, :w - cw - 6] = SG.flush(SG.surface3d(S.get("g_view", S.get("g")), w - cw - 6, h, S["view"], S["gw"],
+                                                     S["gh"]))
+        S["surf_img"] = full
+    return cw
 
 
 def main():
-    global TWIN, MAP_FROM_DEPTH
+    global TWIN, MAP_FROM_DEPTH, WIN_MM
     args = sys.argv[1:]
     own, extra = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
-    gw, gh = (float(v) for v in SG.opt(own, "gel", "25x32").lower().split("x"))
     add = ["--udp-flow=48"] + ([] if "--auto-ref" in own else ["--no-rebase", "--aref=off"])
     extra = extra + [a for a in add if not any(e.startswith(a.split("=")[0]) for e in extra)]
     MAP_FROM_DEPTH = SG.opt(own, "map", "flow") == "depth"
     cal = SG.opt(own, "cal", None)
-    cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.CAL)
-    TWIN = FT.FlowProc(gw, gh, max_hz=SG.opt(own, "twin-hz", 8.0, float), dx=SG.opt(own, "twin-dx", 0.8, float), cal=cal)
+    WIN_MM = tuple(float(v) for v in SG.opt(own, "twin-win", "18x24").lower().split("x"))
+    cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.cal_for(*WIN_MM))
+    TWIN = FT.FlowProc(*WIN_MM, max_hz=SG.opt(own, "twin-hz", 8.0, float), dx=SG.opt(own, "twin-dx", 0.6, float), cal=cal)
     # reuse sensor_gui as it is: its Live source gets the flow, its analysis gets the twin numbers, its drawing gets
     # the TWIN panel; everything else (layout, depth tile, 3-D view, buttons, recording) is sensor_gui's own.
     SG.Live, SG.Analysis = FlowLive, TwinAnalysis
     for k in ("twin_F", "twin_Fx", "twin_Fy"):
         if k not in SG.REC_KEYS:
             SG.REC_KEYS.append(k)
-    orig_draw = SG.draw
+    SG.draw = wrap_draw(SG.draw)
+    sys.argv = [sys.argv[0]] + own + ["--"] + extra
+    try:
+        SG.main()
+    finally:
+        TWIN.close()
 
+
+def wrap_draw(orig_draw):
+    """sensor_gui's draw + the twin card next to the 3-D view"""
     def draw(S, W, H):
+        cw = split_view(S) if S.get("surf_box") else None
         img = orig_draw(S, W, H)
-        sb = S.get("surf_box")
-        if sb:
-            twin_panel(img, S, sb[2] - 10, sb[1] + 8)
-            SG.flush(img)
+        if cw is None:                                     # first picture: the box is known only now
+            S["surf_img"] = None; cw = split_view(S); img = orig_draw(S, W, H)
+        r = TWIN.result if TWIN is not None else None
+        now = time.monotonic()
+        if r is not None and r is not S.get("_twin_last"):
+            S["_twin_last"] = r
+            HIST.append((r["t"], r["Fz"] if r["Fz"] >= MIN_N else 0.0))
+            del HIST[:max(0, len(HIST) - 400)]
+        x0, y0, x1, y1 = S["surf_box"]
+        c = S.get("_twin_card")                            # the card is redrawn at most 8 times a second
+        if c is None or now - c[0] > 0.12:
+            c = S["_twin_card"] = (now, twin_card(cw, y1 - y0 - 6))
+        img[y0:y0 + c[1].shape[0], x1 - cw - 2:x1 - 2] = c[1]
         st = S.get("status") or ""                         # Snapshot button pressed -> save the flow too
         if st.startswith("Snapshot saved:") and st != S.get("_twin_snap"):
             S["_twin_snap"] = st
@@ -179,12 +279,7 @@ def main():
             print(f"[SNAP] twin: Fz {r['Fz']:.3f} N  Fx {r['Fx']:+.3f}  Fy {r['Fy']:+.3f}" if r else "[SNAP] twin: -",
                   flush=True)
         return img
-    SG.draw = draw
-    sys.argv = [sys.argv[0]] + own + ["--"] + extra
-    try:
-        SG.main()
-    finally:
-        TWIN.close()
+    return draw
 
 
 if __name__ == "__main__":

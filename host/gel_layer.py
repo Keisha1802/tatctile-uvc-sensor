@@ -12,7 +12,7 @@ in mm per MPa, tabulated on a k grid and interpolated.
 import numpy as np
 
 # fitted on the MTS cylinder (FEBio runs C/D, 21 Dec 2026): neo-Hookean c1, mu = 2 c1, K = 1000 c1
-LAYERS_FIT = [(3.0, 0.086), (0.5, 0.076)]          # (thickness mm, c1 MPa), bottom -> top
+LAYERS_FIT = [(3.0, 0.067), (0.5, 0.059)]          # (thickness mm, c1 MPa), bottom -> top
 LAYERS_DATASHEET = [(3.0, 0.049), (0.5, 0.043)]
 
 

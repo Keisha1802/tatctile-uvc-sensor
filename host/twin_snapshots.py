@@ -1,7 +1,7 @@
 """Run the reverse gel twin on saved twin_gui snapshots: twin_*_flow.npz (raw dot flow, default twin) or
 twin_*_depth_mm.npy (depth twin).
 
-    python3 twin_snapshots.py "grasp_logs/twin_*_flow.npz" [--gel=25x32] [--gain=1.28] [--weights=20,50,100,...]
+    python3 twin_snapshots.py "grasp_logs/twin_*_flow.npz" [--gel=18x24] [--gain=1.28] [--weights=20,50,100,...]
 
 Prints Fz (N), contact area and centre per snapshot. With --weights (grams, same order as the files)
 it also prints the true force (g x 9.81 mN) and the error, and the depth gain that would make the twin
@@ -16,11 +16,12 @@ opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and 
 files = sorted(f for a in args for f in glob.glob(a))
 if not files:
     sys.exit(__doc__)
-gw, gh = (float(v) for v in opts.get("gel", "25x32").lower().split("x"))
 gain = float(opts.get("gain", RT.DEPTH_GAIN))
 wts = [float(v) for v in opts["weights"].split(",")] if "weights" in opts else None
 flowmode = all(f.endswith(".npz") for f in files)        # twin_*_flow.npz -> twin from the raw dot flow
-T = FT.FlowTwin(gw, gh, dx=float(opts.get("dx", 0.8))) if flowmode else RT.ReverseTwin(gw, gh, dx=float(opts.get("dx", 0.25)))
+# the picture shows the 18 x 24 mm pattern area (flow twin); the depth twin keeps its 25 x 32 mm calibration
+gw, gh = (float(v) for v in opts.get("gel", "18x24" if flowmode else "25x32").lower().split("x"))
+T = FT.FlowTwin(gw, gh, dx=float(opts.get("dx", 0.6))) if flowmode else RT.ReverseTwin(gw, gh, dx=float(opts.get("dx", 0.25)))
 if flowmode and "gain" not in opts:
     gain = 1.0
 rows = []
@@ -28,11 +29,11 @@ print(f"{'file':40s} {'peak mm':>8s} {'Fz N':>7s} {'area mm2':>9s} {('Fx, Fy N' 
 for i, f in enumerate(files):
     if flowmode:
         z = np.load(f); mm = gw / float(z["w"]) * gain
-        fx, fy = z["fx"] * mm, z["fy"] * mm
+        fx, fy = (v * mm for v in FT.no_drift(z["fx"], z["fy"]))   # the same steps as the live twin
         g = np.hypot(fx, fy)                                  # "peak" column = max dot displacement (mm)
-        r = T.solve(fx, fy, outer=1, iters=25) if g.max() > 0.005 else dict(Fz=0.0, p=None)
+        r = T.solve(fx, fy, outer=2, iters=25, smooth=300.) if g.max() > 0.005 else dict(Fz=0.0, p=None)
         p = r.get("p")
-        r["area_mm2"] = float((p > 0.05 * p.max()).sum() * T.dx ** 2) if p is not None and p.max() > 0 else 0.0
+        r["area_mm2"] = FT.contact_area(p, T.dx) if p is not None else 0.0
         r["centre"] = (r.get("Fx", 0.0), r.get("Fy", 0.0))   # (shown as Fx, Fy for the flow twin)
     else:
         g = np.load(f).astype(float)
