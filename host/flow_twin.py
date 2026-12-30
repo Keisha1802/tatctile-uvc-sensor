@@ -163,11 +163,36 @@ class FlowTwin:
         return dict(Fz=Fz, Fx=float(al[0] * Fz), Fy=float(al[1] * Fz), p=p, alpha=al, support=sup, residual=res)
 
 
+class Creep:
+    """The gel is slow: after a load only a third of its movement comes at once, a third within a second and the last third
+    over ~20 s, and it goes back as slowly. This works the load out of that: u = J0 F + sum(c), dc/dt = (J F - c) / tau.
+    Constants from the release of a 500 g weight (camera4, 30 Dec 2026), the slow part a little milder: hand presses creep less."""
+    J, TAU = (0.31, 0.33), (0.53, 8.0)
+    SCALE = 0.95                      # the weights of CALS were read ~10 s after the touch, before the gel was at rest
+
+    def __init__(self):
+        self.c, self.t, self.c0 = np.zeros(2), None, 0.0
+
+    def rest(self, t):
+        """no contact: the gel goes back; what is left at the next touch is already in the zero of that touch"""
+        if self.t is not None:
+            self.c *= np.exp(-max(t - self.t, 0.0) / np.array(self.TAU))
+        self.t, self.c0 = t, float(self.c.sum())
+
+    def load(self, u, t):
+        dt = 0.07 if self.t is None else min(max(t - self.t, 1e-3), 1.0)
+        J, a = np.array(self.J), 1.0 - np.exp(-dt / np.array(self.TAU))
+        left = self.c * (1.0 - a)
+        f = max((u + self.c0 - float(left.sum())) / (1.0 - J.sum() + float((a * J).sum())), 0.0)
+        self.c, self.t = left + a * J * f, t
+        return f * self.SCALE
+
+
 class FlowWorker:
     """runs FlowTwin in its own thread on the newest flow grid. submit((fx_px, fy_px, W_px)) ->
     .result = dict(Fz, Fx, Fy, p, alpha, support, t) or None."""
     def __init__(self, gel_w, gel_h, dx=0.6, gain=1.0, min_px=0.05, cal="auto", outer=2, iters=25,
-                 smooth_in=0.5, smooth_out=0.25, smooth=300.0):
+                 smooth_in=0.5, smooth_out=0.25, smooth=300.0, creep=True):
         import threading
         cal = cal_for(gel_w, gel_h) if cal == "auto" else cal
         self.args, self.gain, self.min_px, self.cal, self.outer, self.iters = (gel_w, gel_h, dx), gain, min_px, cal, outer, iters
@@ -181,6 +206,7 @@ class FlowWorker:
         # contact gate: no contact for hold_s -> 0 N. The flow left just before a touch (the gel relaxes for seconds after
         # a press) is the zero of that touch: the quietest frame of the last 1.5 s
         self.hold_s, self._quiet, self._base, self._t_contact = 0.2, [], None, -1e9
+        self.creep, self._shown = Creep() if creep else None, None
         self.idle_px = 0.6        # without the sensor's contact flag, a press must move some dots > 0.6 px
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
@@ -236,7 +262,9 @@ class FlowWorker:
             self._fprev = (fx, fy)
             mx = float(np.hypot(fx, fy).max())
             if mx < self.min_px or c is False or (c is None and mx < self.idle_px):   # noise / release leftovers
-                self._hist, self._out, self._p = [], None, None
+                self._hist, self._out, self._p, self._shown = [], None, None, None
+                if self.creep is not None:
+                    self.creep.rest(now)
                 self.result = dict(Fz=0.0, Fx=0.0, Fy=0.0, p=None, alpha=np.zeros(2), support=None,
                                    area_mm2=0.0, centre=(0.0, 0.0), t=time.monotonic())
                 continue
@@ -262,6 +290,14 @@ class FlowWorker:
                 self._out = b_ * med + (1 - b_) * self._out
             r["Fz_frame"] = r["Fz"]
             r["Fz"], r["Fx"], r["Fy"] = (float(v) for v in self._out)
+            if self.creep is not None and r["Fz"] > 0:         # the load behind the slow gel
+                f_ = self.creep.load(r["Fz"], now)
+                if self._shown is not None:
+                    w_ = self._adapt(0.35, abs(f_ - self._shown), 0.06 + 0.03 * f_, 0.15 + 0.08 * f_)
+                    f_ = w_ * f_ + (1 - w_) * self._shown
+                self._shown = f_; k = f_ / r["Fz"]
+                r["Fz_gel"] = r["Fz"]
+                r["Fz"], r["Fx"], r["Fy"] = f_, r["Fx"] * k, r["Fy"] * k
             # the shown map: half of the last one kept (no flicker), and its total = the force shown
             if p.sum() > 0:
                 sh_ = p / (p.sum() * a)

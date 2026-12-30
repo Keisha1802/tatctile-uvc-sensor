@@ -11,7 +11,7 @@ the 18 x 24 mm pattern area, so the twin uses that size, not the 25 x 32 mm gel 
 Force = a * Fz^b * area^c (flow_twin.CALS): one calibration for every shape, from a square, star, cylinder, half round
 and pentagon on weights (camera4, 30 Dec 2026, 100 g - 1 kg): mean error ~8 %, a new shape ~10 %. Another sensor or
 gel: calibrate again.
-Options before --:  --cal=a,b[,c] (or --cal=none)   --twin-dx=0.6 (model grid, mm)   --auto-ref (keep the sensor's
+Options before --:  --cal=a,b[,c] (or --cal=none)   --twin-dx=0.6 (model grid, mm)   --no-creep (show the slow gel as it is)   --auto-ref (keep the sensor's
 automatic re-referencing; default here OFF so a static load stays until Zero / r)
 The sensor runs with ALL its usual filters (flow deadzone, depth gate, speck filter), so every tile looks as
 always; with --udp-flow=48 it also sends its flow from BEFORE the deadzone, which is what the twin uses.
@@ -236,7 +236,8 @@ def main():
     cal = SG.opt(own, "cal", None)
     WIN_MM = tuple(float(v) for v in SG.opt(own, "twin-win", "18x24").lower().split("x"))
     cal = None if cal == "none" else (tuple(float(v) for v in cal.split(",")) if cal else FT.cal_for(*WIN_MM))
-    TWIN = FT.FlowProc(*WIN_MM, max_hz=SG.opt(own, "twin-hz", 8.0, float), dx=SG.opt(own, "twin-dx", 0.6, float), cal=cal)
+    TWIN = FT.FlowProc(*WIN_MM, max_hz=SG.opt(own, "twin-hz", 8.0, float), dx=SG.opt(own, "twin-dx", 0.6, float), cal=cal,
+                       creep="--no-creep" not in own)
     # reuse sensor_gui as it is: its Live source gets the flow, its analysis gets the twin numbers, its drawing gets
     # the TWIN panel; everything else (layout, depth tile, 3-D view, buttons, recording) is sensor_gui's own.
     SG.Live, SG.Analysis = FlowLive, TwinAnalysis
