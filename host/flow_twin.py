@@ -74,12 +74,14 @@ class FlowTwin:
         self.Gxx = Cll * c * c + Ctt * s * s; self.Gyy = Cll * s * s + Ctt * c * c; self.Gxy = (Cll - Ctt) * c * s
         self.Gzp = Czz
         self.sh = (Ny, Nx)
+        for k in ("Gxp", "Gyp", "Gxx", "Gyy", "Gxy", "Gzp"):       # real maps: half of the spectrum is enough (2x faster)
+            setattr(self, k, getattr(self, k)[:, : Nx // 2 + 1])
 
     def _f(self, a):
-        return np.fft.fft2(a, self.sh)
+        return np.fft.rfft2(a, self.sh)
 
     def _i(self, A):
-        return np.real(np.fft.ifft2(A))[: self.ny, : self.nx]
+        return np.fft.irfft2(A, self.sh)[: self.ny, : self.nx]
 
     def forward(self, p, tx=None, ty=None):
         P = self._f(p); TX = self._f(0 * p if tx is None else tx); TY = self._f(0 * p if ty is None else ty)
@@ -165,13 +167,14 @@ class FlowWorker:
     """runs FlowTwin in its own thread on the newest flow grid. submit((fx_px, fy_px, W_px)) ->
     .result = dict(Fz, Fx, Fy, p, alpha, support, t) or None."""
     def __init__(self, gel_w, gel_h, dx=0.6, gain=1.0, min_px=0.05, cal="auto", outer=2, iters=25,
-                 smooth_in=0.5, smooth_out=0.35, smooth=300.0):
+                 smooth_in=0.5, smooth_out=0.25, smooth=300.0):
         import threading
         cal = cal_for(gel_w, gel_h) if cal == "auto" else cal
         self.args, self.gain, self.min_px, self.cal, self.outer, self.iters = (gel_w, gel_h, dx), gain, min_px, cal, outer, iters
         self.result, self.rate, self.ready, self.err = None, 0.0, False, None
         # steadiness: EMA on the incoming flow (weight of the new frame), a median of the last 3 forces
-        # (kills single-frame spikes) and an EMA on the shown forces; ~0.2 s lag at 15 Hz
+        # (kills single-frame spikes) and an EMA on the shown forces. All of it steps aside while the press changes
+        # (see _adapt), so a new load is shown at once and only a held one is smoothed
         self.smooth_in, self.smooth_out = smooth_in, smooth_out
         self.smooth = smooth      # smoothness prior on the pressure map (round, even map; force -4 % at 1 kg)
         self._fprev, self._hist, self._out, self._contact, self._depth, self._p = None, [], None, None, None, None
@@ -181,6 +184,11 @@ class FlowWorker:
         self.idle_px = 0.6        # without the sensor's contact flag, a press must move some dots > 0.6 px
         self._f, self._ev, self._stop = None, threading.Event(), False
         threading.Thread(target=self._run, daemon=True).start()
+
+    @staticmethod
+    def _adapt(w, change, small, big):
+        """weight of the newest value: w for a change up to small (noise), 1 from big on"""
+        return w + (1.0 - w) * float(np.clip((change - small) / (big - small), 0.0, 1.0))
 
     def submit(self, f, contact=None, depth=None):
         """f = (fx_px, fy_px, W_px); contact = the sensor's own contact flag (None = unknown); depth = the sensor's
@@ -221,7 +229,9 @@ class FlowWorker:
                     self._quiet = []
                 fx, fy = fx - self._base[0], fy - self._base[1]
             if self._fprev is not None and self._fprev[0].shape == fx.shape:
-                a_ = self.smooth_in
+                dif = float(np.sqrt(np.mean((fx - self._fprev[0]) ** 2 + (fy - self._fprev[1]) ** 2)))
+                lev = float(np.sqrt(np.mean(fx ** 2 + fy ** 2)))
+                a_ = self._adapt(self.smooth_in, dif, 0.12 + 0.03 * lev, 0.24 + 0.10 * lev)
                 fx = a_ * fx + (1 - a_) * self._fprev[0]; fy = a_ * fy + (1 - a_) * self._fprev[1]
             self._fprev = (fx, fy)
             mx = float(np.hypot(fx, fy).max())
@@ -247,13 +257,16 @@ class FlowWorker:
             if self._out is None or med[0] < 0.05:
                 self._out = med
             else:
-                self._out = self.smooth_out * med + (1 - self.smooth_out) * self._out
+                b_ = self._adapt(self.smooth_out, float(np.abs(med - self._out).max()), 0.04 + 0.02 * med[0],
+                                 0.10 + 0.06 * med[0])
+                self._out = b_ * med + (1 - b_) * self._out
             r["Fz_frame"] = r["Fz"]
             r["Fz"], r["Fx"], r["Fy"] = (float(v) for v in self._out)
             # the shown map: half of the last one kept (no flicker), and its total = the force shown
             if p.sum() > 0:
                 sh_ = p / (p.sum() * a)
-                self._p = sh_ if self._p is None else 0.5 * sh_ + 0.5 * self._p
+                w_ = 1.0 if self._p is None else self._adapt(0.5, float(np.abs(sh_ - self._p).sum()) * a, 0.10, 0.30)
+                self._p = sh_ if self._p is None else w_ * sh_ + (1 - w_) * self._p
                 r["p"] = self._p * (r["Fz"] / (self._p.sum() * a))
             d = self._depth
             if d is not None and float(np.max(d)) > 0.02 and r["Fz"] > 0:
