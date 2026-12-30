@@ -12,8 +12,9 @@ C1_SCALE = 1.37          # fine-mesh FEBio + MTS (21 Dec 2026): c1 = 1.37 x data
 WINDOW = (18.0, 24.0)
 # force calibration F = a * Fz_twin ** b (b < 1: the real flow grows faster than the linear gel model).
 #  25 x 32: fitted on weights (camera4, 7 mm cylinder, 100 g - 1 kg, two runs, 21 Dec 2026): mean error 9 %, max 17 %
-#  18 x 24: CARRIED OVER from that calibration on six saved presses, not yet checked on weights: do that before use
-CALS = {(25.0, 32.0): (1.480, 0.600), (18.0, 24.0): (2.506, 0.631)}
+#  18 x 24: camera4, 30 Dec 2026, one calibration for a square, a star and a cylinder, 100 g - 1 kg, 37 presses: mean
+#           error 11 %; a shape left out of the fit: 14 %
+CALS = {(25.0, 32.0): (1.480, 0.600), (18.0, 24.0): (0.818, 0.942)}
 CAL_RANGE = (1.0, 10.0)                                # N, the loads the calibration covers
 
 
@@ -96,12 +97,12 @@ class FlowTwin:
         import cv2
         return cv2.resize(np.asarray(a, np.float32), (self.nx, self.ny), interpolation=cv2.INTER_AREA).astype(float)
 
-    def solve(self, ux_mm, uy_mm, mask=None, iters=80, reg=1e-3, outer=6, border_mm=1.6, sup_frac=0.3, smooth=0.0,
+    def solve(self, ux_mm, uy_mm, mask=None, iters=80, reg=1e-3, outer=6, border_mm=1.6, sup_frac=0.1, smooth=0.0,
               shear=True):
         """ux/uy: dot-layer displacement maps (mm) over the gel window. The outer border_mm of the window is not
         fitted (the sensor's soft boundary mask distorts the flow there). Contact support = where the smoothed
         flow divergence (a press pushes the dots OUTWARD: positive divergence over the contact) is above
-        sup_frac x its peak, slightly grown; or the given mask."""
+        sup_frac x its peak (all patches), slightly grown; or the given mask."""
         import cv2
         ux, uy = self._resample(ux_mm), self._resample(uy_mm)
         b = max(1, int(round(border_mm / self.dx)))
@@ -112,10 +113,9 @@ class FlowTwin:
             dv = np.gradient(ux, self.dx, axis=1) + np.gradient(uy, self.dx, axis=0)
             dv = cv2.GaussianBlur(dv.astype(np.float32), (0, 0), 1.0 / self.dx) * w
             sup = dv > sup_frac * max(float(dv.max()), 1e-12)
-            if sup.any():                                   # keep the main blob, grow it a little
-                n, lab, st, _ = cv2.connectedComponentsWithStats(sup.astype(np.uint8), 8)
-                k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
-                sup = cv2.dilate((lab == k).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+            # every contact patch counts, not only the largest: a star or a tilted square touches with several, and
+            # keeping one of them lost up to half of the force (30 Dec 2026, weights on three shapes)
+            sup = cv2.dilate(sup.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
         else:
             sup = self._resample(mask.astype(float)) > 0.5
         al = np.zeros(2)
